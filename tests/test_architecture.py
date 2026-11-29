@@ -63,11 +63,15 @@ class ArchitectureTests(unittest.TestCase):
                 self.assertFalse((self.imports[module] & self.imports.keys()) - allowed)
                 external = {name.split(".")[0] for name in self.imports[module]}
                 self.assertFalse(external & {"fastapi", "starlette", "requests", "pydantic", "dotenv", "uvicorn"})
-        for module in self.agents:
+        for module, imports in self.imports.items():
             with self.subTest(module=module):
-                forbidden = self.agents | {"backend.main", "backend.jobs", "backend.pipeline", "requests",
-                                           "backend.config.api_session"}
-                self.assertFalse(self.imports[module] & forbidden)
+                if module in self.agents:
+                    libraries = {name.split(".")[0] for name in imports}
+                    self.assertFalse(libraries & {"fastapi", "starlette", "requests", "uvicorn"})
+                    self.assertFalse(imports & {"backend.main", "backend.jobs", "backend.pipeline",
+                                                "backend.config.api_session"})
+                if module not in {"backend.pipeline", "backend.test_minimax"}:
+                    self.assertFalse(imports & (self.agents | {"backend.agents"}))
         self.assertEqual(self.imports["backend.pipeline"] & self.agents, self.agents)
 
     def test_browser_has_one_card_per_agent(self):
