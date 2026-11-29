@@ -8,7 +8,8 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from backend.agents import visual, voice
-from backend.config import OUTPUT_DIR, validate_config
+from backend.artifacts import OUTPUT_DIR, prepare_output
+from backend.config import validate_config
 
 
 def main() -> int:
@@ -27,7 +28,7 @@ def main() -> int:
         ("Video", visual, "video_path", "test_video.mp4"),
     ]
     passed = []
-    with TemporaryDirectory(dir=OUTPUT_DIR) as temp_dir:
+    with TemporaryDirectory(dir=prepare_output(OUTPUT_DIR)) as temp_dir:
         for label, agent, path_field, filename in checks:
             print(f"\nTesting {label}...")
             try:

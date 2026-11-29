@@ -4,11 +4,11 @@ from collections import Counter
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 import logging
-import os
 import shutil
 import time
 import uuid
 
+from backend.artifacts import job_directory
 from backend.pipeline import PipelineEvent
 
 logger = logging.getLogger("agentcut.jobs")
@@ -89,7 +89,7 @@ class JobRegistry:
         for job_id, job in list(self._jobs.items()):
             if not job.finished or job.created_at >= cutoff or job_id in self._downloads:
                 continue
-            directory = os.path.join(output_dir, f"job_{job_id}")
+            directory = job_directory(output_dir, job_id)
             try:
                 shutil.rmtree(directory)
             except FileNotFoundError:

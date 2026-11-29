@@ -1,6 +1,6 @@
 """Voice Agent: generates voiceover audio via MiniMax TTS API."""
 import os
-from backend.config import OUTPUT_DIR
+from backend.artifacts import prepare_output
 from backend.minimax import write_audio
 
 
@@ -39,7 +39,7 @@ def generate_tts(text: str, filename: str, voice_id: str = "English_expressive_n
         },
     }
 
-    path = os.path.join(output_dir or OUTPUT_DIR, filename)
+    path = os.path.join(prepare_output(output_dir), filename)
     return write_audio("t2a_v2", payload, path, operation="TTS")
 
 

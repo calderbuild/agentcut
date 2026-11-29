@@ -1,6 +1,5 @@
 """Agent orchestration pipeline: Director -> Script -> Visual+Voice+Music -> Editor."""
 import logging
-import os
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
@@ -8,7 +7,7 @@ from dataclasses import dataclass, field
 from typing import Callable
 
 from backend.agents import director, script, visual, voice, music, editor
-from backend.config import OUTPUT_DIR
+from backend.artifacts import OUTPUT_DIR, job_directory, prepare_output
 
 logger = logging.getLogger("agentcut.pipeline")
 
@@ -44,11 +43,7 @@ def run_pipeline(
         Dict with output_path and metadata
     """
     # Create job-specific output directory
-    if job_id:
-        job_output_dir = os.path.join(OUTPUT_DIR, f"job_{job_id}")
-    else:
-        job_output_dir = OUTPUT_DIR
-    os.makedirs(job_output_dir, exist_ok=True)
+    job_output_dir = prepare_output(job_directory(OUTPUT_DIR, job_id) if job_id else OUTPUT_DIR)
 
     def emit(stage, message, progress, data=None):
         if on_event:

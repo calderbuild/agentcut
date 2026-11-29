@@ -16,7 +16,8 @@ from pydantic import BaseModel, Field
 
 from backend.jobs import Job, JobRegistry
 from backend.pipeline import run_pipeline
-from backend.config import OUTPUT_DIR, validate_config
+from backend.artifacts import OUTPUT_DIR
+from backend.config import validate_config
 
 logging.basicConfig(
     level=logging.INFO,

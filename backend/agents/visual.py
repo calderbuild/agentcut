@@ -3,7 +3,8 @@ import os
 import time
 import requests
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from backend.config import OUTPUT_DIR, REQUEST_TIMEOUT
+from backend.config import REQUEST_TIMEOUT
+from backend.artifacts import prepare_output
 from backend.minimax import request_json
 
 
@@ -41,7 +42,7 @@ def download_file(file_id: str, filename: str, output_dir: str = None) -> str:
     data = request_json("GET", "files/retrieve", params={"file_id": file_id})
     download_url = data["file"]["download_url"]
 
-    out_path = os.path.join(output_dir or OUTPUT_DIR, filename)
+    out_path = os.path.join(prepare_output(output_dir), filename)
     video_resp = requests.get(download_url, timeout=REQUEST_TIMEOUT)
     if not video_resp.ok:
         raise RuntimeError(f"Video download failed: HTTP {video_resp.status_code}")

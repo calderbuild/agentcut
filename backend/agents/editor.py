@@ -4,7 +4,7 @@ import subprocess
 import json
 from pathlib import Path
 
-from backend.config import OUTPUT_DIR
+from backend.artifacts import prepare_output
 
 
 def get_media_duration(filepath: str) -> float:
@@ -17,9 +17,9 @@ def get_media_duration(filepath: str) -> float:
     return float(info["format"]["duration"])
 
 
-def create_subtitle_file(shots: list, video_durations: list, output_dir: str = None) -> str:
+def create_subtitle_file(shots: list, video_durations: list, output_dir: Path) -> str:
     """Create an SRT subtitle file from shot data."""
-    srt_path = os.path.join(output_dir or OUTPUT_DIR, "subtitles.srt")
+    srt_path = os.path.join(output_dir, "subtitles.srt")
     offset = 0.0
 
     with open(srt_path, "w", encoding="utf-8") as f:
@@ -70,7 +70,7 @@ def run(
     output_dir: str = None,
 ) -> str:
     """Composite final video with voiceover, music, and subtitles. Returns output path."""
-    directory = Path(output_dir or OUTPUT_DIR)
+    directory = Path(prepare_output(output_dir))
     if on_progress:
         on_progress("Starting video composition...", 0, 4)
 

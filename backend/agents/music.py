@@ -1,6 +1,6 @@
 """Music Agent: generates background music via MiniMax Music API."""
 import os
-from backend.config import OUTPUT_DIR
+from backend.artifacts import prepare_output
 from backend.minimax import write_audio
 
 
@@ -25,7 +25,7 @@ def run(style: str, mood: str, total_duration: int, on_progress=None, output_dir
         },
     }
 
-    out_path = os.path.join(output_dir or OUTPUT_DIR, "bgm.mp3")
+    out_path = os.path.join(prepare_output(output_dir), "bgm.mp3")
     write_audio("music_generation", payload, out_path, operation="Music")
 
     if on_progress:
