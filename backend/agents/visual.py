@@ -1,11 +1,10 @@
 """Visual Agent: generates video clips via MiniMax Hailuo API."""
 import os
 import time
-import requests
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from backend.config import REQUEST_TIMEOUT
 from backend.artifacts import prepare_output
-from backend.minimax import request_json
+from backend.minimax import request_json, retrieve_file
 from backend.production import ProgressCallback, ScriptShot, ShotList, VideoArtifact
 
 
@@ -44,23 +43,6 @@ def poll_task(task_id: str, max_wait: int = 300) -> str:
     raise TimeoutError(f"Video generation timed out after {max_wait}s")
 
 
-def download_file(file_id: str, filename: str, output_dir: str | None = None) -> str:
-    """Download video file by file_id, return local path."""
-    data = request_json("GET", "files/retrieve", params={"file_id": file_id})
-    download_url = data["file"]["download_url"]
-
-    out_path = os.path.join(prepare_output(output_dir), filename)
-    video_resp = requests.get(download_url, timeout=REQUEST_TIMEOUT)
-    if not video_resp.ok:
-        raise RuntimeError(f"Video download failed: HTTP {video_resp.status_code}")
-    content = video_resp.content
-    if not content:
-        raise RuntimeError("Video download failed: empty response")
-    with open(out_path, "wb") as f:
-        f.write(content)
-    return out_path
-
-
 def generate_single_shot(shot: ScriptShot, index: int, output_dir: str | None = None) -> VideoArtifact:
     """Generate video for a single shot. Returns dict with shot info and local path."""
     prompt = shot["video_prompt"]
@@ -69,7 +51,7 @@ def generate_single_shot(shot: ScriptShot, index: int, output_dir: str | None = 
     task_id = create_video_task(prompt, duration)
     file_id = poll_task(task_id)
     filename = f"shot_{index + 1}.mp4"
-    local_path = download_file(file_id, filename, output_dir)
+    local_path = retrieve_file(file_id, os.path.join(prepare_output(output_dir), filename))
 
     return {
         "shot_number": shot["shot_number"],

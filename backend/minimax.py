@@ -1,6 +1,8 @@
 """MiniMax JSON responses, chat completions and hex-encoded audio."""
 from pathlib import Path
 
+import requests
+
 from backend.config import MINIMAX_BASE_URL, REQUEST_TIMEOUT, api_session
 
 
@@ -43,4 +45,16 @@ def write_audio(endpoint: str, payload: dict, path: str, operation: str) -> str:
     if not audio_bytes:
         raise RuntimeError(f"{operation} failed: empty audio in MiniMax response")
     Path(path).write_bytes(audio_bytes)
+    return path
+
+
+def retrieve_file(file_id: str, path: str) -> str:
+    """Resolve file metadata with the API session and fetch the signed URL separately."""
+    data = request_json("GET", "files/retrieve", params={"file_id": file_id})
+    response = requests.get(data["file"]["download_url"], timeout=REQUEST_TIMEOUT)
+    if not response.ok:
+        raise RuntimeError(f"Video download failed: HTTP {response.status_code}")
+    if not response.content:
+        raise RuntimeError("Video download failed: empty response")
+    Path(path).write_bytes(response.content)
     return path
