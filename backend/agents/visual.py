@@ -25,10 +25,16 @@ def create_video_task(prompt: str, duration: int = 6) -> str:
 
 def poll_task(task_id: str, max_wait: int = 300) -> str:
     """Poll until video generation completes, return file_id."""
-    start = time.monotonic()
-    while time.monotonic() - start < max_wait:
-        time.sleep(10)
-        data = request_json("GET", "query/video_generation", params={"task_id": task_id})
+    deadline = time.monotonic() + max_wait
+    while (remaining := deadline - time.monotonic()) > 0:
+        time.sleep(min(10, remaining))
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        data = request_json(
+            "GET", "query/video_generation", params={"task_id": task_id},
+            timeout=min(REQUEST_TIMEOUT, remaining),
+        )
         status = data.get("status", "Unknown")
         if status == "Success":
             return data["file_id"]

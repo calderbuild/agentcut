@@ -10,7 +10,7 @@ from urllib.parse import urlsplit
 
 import requests
 
-from backend import test_minimax as live_check
+from backend import minimax, test_minimax as live_check
 from backend.agents import director, music, script, visual, voice
 
 
@@ -127,6 +127,30 @@ class AgentProtocolTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "quota exceeded"):
                     visual.run(shots, output_dir=self.out)
                 self.assertEqual(list(Path(self.out).iterdir()), [])
+
+    def test_per_request_timeout_can_override_the_default(self):
+        self.replies.append(response({"status": "Processing"}))
+        data = minimax.request_json("GET", "query/video_generation", timeout=3)
+        self.assertEqual(data["status"], "Processing")
+        self.assertEqual(self.calls[0][1]["timeout"], 3)
+
+    def test_poll_budget_limits_sleep_and_each_request(self):
+        now = 0
+        sleeps = []
+
+        def advance(seconds):
+            nonlocal now
+            sleeps.append(seconds)
+            now += seconds
+
+        self.replies.extend([response({"status": "Processing"}), response({"status": "Processing"})])
+        with patch.object(visual, "time") as clock:
+            clock.monotonic.side_effect = lambda: now
+            clock.sleep.side_effect = advance
+            with self.assertRaisesRegex(TimeoutError, "timed out after 25s"):
+                visual.poll_task("task", max_wait=25)
+        self.assertEqual(sleeps, [10, 10, 5])
+        self.assertEqual([options["timeout"] for _, options in self.calls], [15, 5])
 
     def test_error_page_cannot_be_saved_as_video(self):
         self.replies.extend([

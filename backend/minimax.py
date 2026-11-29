@@ -4,9 +4,10 @@ from pathlib import Path
 from backend.config import MINIMAX_BASE_URL, REQUEST_TIMEOUT, api_session
 
 
-def request_json(method: str, endpoint: str, *, operation: str = "API", **kwargs) -> dict:
+def request_json(method: str, endpoint: str, *, operation: str = "API",
+                 timeout: float = REQUEST_TIMEOUT, **kwargs) -> dict:
     response = api_session.request(
-        method, f"{MINIMAX_BASE_URL}/{endpoint}", timeout=REQUEST_TIMEOUT, **kwargs,
+        method, f"{MINIMAX_BASE_URL}/{endpoint}", timeout=timeout, **kwargs,
     )
     response.raise_for_status()
     data = response.json()
