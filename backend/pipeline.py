@@ -2,7 +2,8 @@
 import logging
 import os
 import time
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Callable
 
@@ -53,17 +54,28 @@ def run_pipeline(
         if on_event:
             on_event(PipelineEvent(stage, message, progress, data or {}))
 
+    @contextmanager
+    def required_stage(stage, failure, progress):
+        try:
+            yield
+        except Exception as exc:
+            message = f"{stage.capitalize()} agent failed: {exc}"
+            logger.exception(message)
+            emit(stage, f"{failure}: {exc}", progress, {"level": "error"})
+            raise RuntimeError(message) from exc
+
+    def progress_callback(stage, start, span):
+        def report(message, current, total):
+            emit(stage, message, start + current / total * span)
+        return report
+
     result = {"stages": {}}
 
     # Stage 1: Director Agent
     emit("director", "Director is analyzing your creative vision...", 0.05)
     t0 = time.time()
-    try:
+    with required_stage("director", "Director failed", 0.05):
         outline = director.run(user_prompt, duration, num_shots)
-    except Exception as e:
-        logger.error("Director agent failed: %s", e, exc_info=True)
-        emit("director", f"Director failed: {e}", 0.05, {"level": "error"})
-        raise RuntimeError(f"Director agent failed: {e}") from e
     logger.info("Director completed in %.1fs", time.time() - t0)
     result["stages"]["director"] = outline
     emit("director", f"Outline ready: {outline['title']} ({len(outline['shots'])} shots)", 0.15,
@@ -72,12 +84,8 @@ def run_pipeline(
     # Stage 2: Script Agent
     emit("script", "Scriptwriter is crafting detailed production specs...", 0.20)
     t0 = time.time()
-    try:
+    with required_stage("script", "Script failed", 0.20):
         production_script = script.run(outline)
-    except Exception as e:
-        logger.error("Script agent failed: %s", e, exc_info=True)
-        emit("script", f"Script failed: {e}", 0.20, {"level": "error"})
-        raise RuntimeError(f"Script agent failed: {e}") from e
     logger.info("Script completed in %.1fs", time.time() - t0)
     result["stages"]["script"] = production_script
     # Send script preview data to frontend
@@ -90,20 +98,12 @@ def run_pipeline(
     # Stage 3: Visual + Voice + Music (truly parallel)
     emit("visual", "Visual team is generating video clips...", 0.35)
 
-    def visual_progress(msg, current, total):
-        p = 0.35 + (current / total) * 0.25
-        emit("visual", msg, p)
-
-    def voice_progress(msg, current, total):
-        p = 0.60 + (current / total) * 0.10
-        emit("voice", msg, p)
-
-    def run_visual():
-        return visual.run(production_script, on_progress=visual_progress, output_dir=job_output_dir)
-
     def run_voice():
         emit("voice", "Voice artist is recording narration...", 0.60)
-        return voice.run(production_script, on_progress=voice_progress, output_dir=job_output_dir)
+        return voice.run(
+            production_script, on_progress=progress_callback("voice", 0.60, 0.10),
+            output_dir=job_output_dir,
+        )
 
     def run_music():
         if not include_music:
@@ -123,23 +123,18 @@ def run_pipeline(
     # Run Visual, Voice, and Music concurrently
     t0 = time.time()
     with ThreadPoolExecutor(max_workers=3) as executor:
-        visual_future = executor.submit(run_visual)
+        visual_future = executor.submit(
+            visual.run, production_script, on_progress=progress_callback("visual", 0.35, 0.25),
+            output_dir=job_output_dir,
+        )
         voice_future = executor.submit(run_voice)
         music_future = executor.submit(run_music)
 
-        try:
+        with required_stage("visual", "Visual generation failed", 0.60):
             video_results = visual_future.result()
-        except Exception as e:
-            logger.error("Visual agent failed: %s", e, exc_info=True)
-            emit("visual", f"Visual generation failed: {e}", 0.60, {"level": "error"})
-            raise RuntimeError(f"Visual agent failed: {e}") from e
 
-        try:
+        with required_stage("voice", "Voice generation failed", 0.70):
             voice_results = voice_future.result()
-        except Exception as e:
-            logger.error("Voice agent failed: %s", e, exc_info=True)
-            emit("voice", f"Voice generation failed: {e}", 0.70, {"level": "error"})
-            raise RuntimeError(f"Voice agent failed: {e}") from e
 
         bgm_path = music_future.result()
     logger.info("Parallel stage (visual+voice+music) completed in %.1fs", time.time() - t0)
@@ -157,19 +152,11 @@ def run_pipeline(
     emit("editor", "Editor is compositing the final video...", 0.80)
     t0 = time.time()
 
-    def editor_progress(msg, current, total):
-        p = 0.80 + (current / total) * 0.18
-        emit("editor", msg, p)
-
-    try:
+    with required_stage("editor", "Editor failed", 0.80):
         output_path = editor.run(
             video_results, voice_results, production_script,
-            bgm_path=bgm_path, on_progress=editor_progress, output_dir=job_output_dir,
+            bgm_path=bgm_path, on_progress=progress_callback("editor", 0.80, 0.18), output_dir=job_output_dir,
         )
-    except Exception as e:
-        logger.error("Editor agent failed: %s", e, exc_info=True)
-        emit("editor", f"Editor failed: {e}", 0.80, {"level": "error"})
-        raise RuntimeError(f"Editor agent failed: {e}") from e
     logger.info("Editor completed in %.1fs", time.time() - t0)
 
     result["output_path"] = output_path
