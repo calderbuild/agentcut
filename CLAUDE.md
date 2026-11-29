@@ -22,16 +22,16 @@ docker compose up  # requires .env with MINIMAX_API_KEY
 # libass is needed for subtitle burn-in; videos still work without it
 ```
 
-No build step, no linting, no test suite. Frontend is a single HTML file served via FastAPI StaticFiles.
+FastAPI serves the static frontend without a build step. Run the offline suite with `python -m unittest discover -s tests` and `node --test tests/frontend.test.cjs`. CI also runs Pyright against the backend. See the [architecture map](docs/architecture/README.md) for ownership and verification.
 
 ## Architecture
 
-Multi-agent video production pipeline. User prompt goes through 6 sequential agents, producing a final MP4.
+Multi-agent video production pipeline. User prompt goes through 6 agents, producing a final MP4.
 
 ```
 POST /api/create  -->  background thread runs pipeline  -->  SSE via GET /api/stream/{job_id}
 
-Pipeline stages (sequential):
+Pipeline stages (media generation runs in parallel):
   Director (MiniMax M1 LLM)    -> shot outline JSON
   Script   (MiniMax M1 LLM)    -> production script with video_prompt, narration, subtitle per shot
   Visual   (Hailuo 2.3 video)  -> parallel video clips (ThreadPoolExecutor, max_workers=3)
@@ -46,11 +46,11 @@ Pipeline stages (sequential):
 
 **Hailuo video generation is async (3-step):** `visual.py` must POST to create a task -> poll `query/video_generation` every 10s (up to 5 min timeout) -> download via `files/retrieve`. Never try to get video results directly from the creation call.
 
-**Shared HTTP session:** `config.py` creates a single `api_session` (requests.Session) with auth headers and 120s default timeout. All agents import and use this session. If you need different timeout for a specific call, pass `timeout=` to the individual request, not to the session.
+**Provider requests:** `config.py` owns the configured HTTP session. `minimax.py` passes request timeouts explicitly, interprets provider responses and downloads signed media separately. Director and Script keep their local LLM entry points and code fence helpers. They share the JSON retry policy.
 
-**Job lifecycle:** `main.py` stores jobs in an in-memory dict. Pipeline runs in `run_in_executor` (background thread). Progress events accumulate in `jobs[job_id]["events"]` list, polled by SSE endpoint every 1s.
+**Job lifecycle:** `jobs.py` owns in-memory jobs, worker events, download lifetimes and expiration. `artifacts.py` reserves an output directory for each HTTP job.
 
-**Frontend-backend coupling:** Frontend JS references stages by name (`director`, `script`, `visual`, `voice`, `music`, `editor`) in `stageMap` to highlight corresponding UI cards. These stage names must match `pipeline.py` emit calls.
+**Frontend events:** `frontend/jobs.js` supplies SSE and polling updates. The page binds stage events to matching card IDs. The architecture and browser tests check this contract.
 
 ## Key Conventions
 
@@ -58,7 +58,7 @@ Pipeline stages (sequential):
 - All MiniMax API calls must check `data["base_resp"]["status_code"] != 0` before accessing response payload -- API returns HTTP 200 even on business errors (insufficient balance, rate limit, etc.)
 - LLM agents (director, script) strip markdown code fences from responses before JSON parsing
 - Frontend uses relative API paths (`/api/...`). FastAPI `app.mount("/", StaticFiles(...))` must be registered after all API routes
-- Generated media files go to `backend/output/` (gitignored). Config auto-creates this directory on import
+- Generated media files go to `backend/output/` (gitignored). HTTP jobs each reserve their own job directory before rendering
 - Environment: single `.env` file at project root with `MINIMAX_API_KEY`
 - Editor agent uses `-t` (not `-shortest`) to set output duration, preventing early video truncation
 

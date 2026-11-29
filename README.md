@@ -155,23 +155,18 @@ Estimated total per video: **~$0.40-0.70**
 
 **Concurrent jobs**: Each job writes to its own `backend/output/job_{id}/` directory. Multiple simultaneous productions will not conflict.
 
-## Project Structure
+## Development
 
+The [architecture map](docs/architecture/README.md) identifies the owner of each module, state transition and production artifact. The [decision record](docs/architecture/decisions.md) explains the boundaries and compatibility choices.
+
+Run the offline contract suite with the Python dependencies, Node.js and ffmpeg installed:
+
+```bash
+python -m unittest discover -s tests
+node --test tests/frontend.test.cjs
 ```
-backend/
-  agents/
-    director.py   -- Creative director: prompt -> shot outline
-    script.py     -- Scriptwriter: outline -> production script
-    visual.py     -- Visual artist: script -> video clips (parallel)
-    voice.py      -- Voice artist: script -> narration audio
-    music.py      -- Composer: style+mood -> background music
-    editor.py     -- Editor: ffmpeg composition
-  pipeline.py     -- Agent orchestration (parallel execution)
-  main.py         -- FastAPI server + SSE streaming
-  config.py       -- Configuration + validation
-frontend/
-  index.html      -- Single-page app with real-time pipeline UI
-```
+
+The HTTP tests start a loopback server, exercise all six agents with a simulated MiniMax transport, and verify the downloaded MP4 using ffprobe. For a live TTS and video connectivity check with a configured MiniMax account, run `python backend/test_minimax.py`. That command consumes provider credits.
 
 ## License
 
