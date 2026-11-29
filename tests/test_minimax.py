@@ -112,3 +112,34 @@ class AgentProtocolTests(unittest.TestCase):
         ])
         self.assertEqual(json.loads(self.calls[0][0].body)["duration"], 6)
         self.assertNotIn("Authorization", self.calls[-1][0].headers)
+
+    def test_poll_and_file_lookup_reject_business_errors_before_payload(self):
+        failed = {"base_resp": {"status_code": 1008, "status_msg": "quota exceeded"}}
+        shots = {"shots": [{"shot_number": 1, "video_prompt": "frame"}]}
+        for stage in ("poll", "lookup"):
+            with self.subTest(stage=stage):
+                self.replies.append(response({"task_id": "T1"}))
+                if stage == "lookup":
+                    self.replies.append(response({"status": "Success", "file_id": "F1"}))
+                self.replies.append(response(failed))
+                with self.assertRaisesRegex(RuntimeError, "quota exceeded"):
+                    visual.run(shots, output_dir=self.out)
+                self.assertEqual(list(Path(self.out).iterdir()), [])
+
+    def test_error_page_cannot_be_saved_as_video(self):
+        self.replies.extend([
+            response({"task_id": "T1"}), response({"status": "Success", "file_id": "F1"}),
+            response({"file": {"download_url": "https://media.invalid/expired"}}),
+            response(b"expired", 403),
+        ])
+        with self.assertRaisesRegex(RuntimeError, "Video download failed: HTTP 403"):
+            visual.run({"shots": [{"shot_number": 1, "video_prompt": "frame"}]}, output_dir=self.out)
+        self.assertEqual(list(Path(self.out).iterdir()), [])
+        self.assertTrue(all(options["timeout"] == 120 for _, options in self.calls))
+
+    def test_empty_choices_preserve_chat_error_context(self):
+        for choices in (None, []):
+            with self.subTest(choices=choices):
+                self.replies.append(response({"choices": choices}))
+                with self.assertRaisesRegex(RuntimeError, "MiniMax API returned empty response"):
+                    director.run("theme")

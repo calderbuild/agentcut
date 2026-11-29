@@ -3,38 +3,31 @@ import os
 import time
 import requests
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from backend.config import MINIMAX_BASE_URL, OUTPUT_DIR, api_session
+from backend.config import OUTPUT_DIR, REQUEST_TIMEOUT
+from backend.minimax import request_json
 
 
 def create_video_task(prompt: str, duration: int = 6) -> str:
     """Submit a video generation task, return task_id."""
-    url = f"{MINIMAX_BASE_URL}/video_generation"
     payload = {
         "prompt": prompt,
         "model": "MiniMax-Hailuo-2.3",
         "duration": min(duration, 6),  # Hailuo supports 6s or 10s
         "resolution": "1080P",
     }
-    resp = api_session.post(url, json=payload)
-    resp.raise_for_status()
-    data = resp.json()
-    base_resp = data.get("base_resp", {})
-    if base_resp.get("status_code", 0) != 0:
-        raise RuntimeError(f"MiniMax API error: {base_resp.get('status_msg', 'unknown')} (code {base_resp.get('status_code')})")
+    data = request_json("POST", "video_generation", json=payload)
     task_id = data.get("task_id", "")
     if not task_id:
-        raise RuntimeError(f"Video task creation failed: {data}")
+        raise RuntimeError("Video task creation failed: missing task_id")
     return task_id
 
 
 def poll_task(task_id: str, max_wait: int = 300) -> str:
     """Poll until video generation completes, return file_id."""
-    url = f"{MINIMAX_BASE_URL}/query/video_generation"
-    start = time.time()
-    while time.time() - start < max_wait:
+    start = time.monotonic()
+    while time.monotonic() - start < max_wait:
         time.sleep(10)
-        resp = api_session.get(url, params={"task_id": task_id})
-        data = resp.json()
+        data = request_json("GET", "query/video_generation", params={"task_id": task_id})
         status = data.get("status", "Unknown")
         if status == "Success":
             return data["file_id"]
@@ -45,13 +38,13 @@ def poll_task(task_id: str, max_wait: int = 300) -> str:
 
 def download_file(file_id: str, filename: str, output_dir: str = None) -> str:
     """Download video file by file_id, return local path."""
-    url = f"{MINIMAX_BASE_URL}/files/retrieve"
-    resp = api_session.get(url, params={"file_id": file_id})
-    resp.raise_for_status()
-    download_url = resp.json()["file"]["download_url"]
+    data = request_json("GET", "files/retrieve", params={"file_id": file_id})
+    download_url = data["file"]["download_url"]
 
     out_path = os.path.join(output_dir or OUTPUT_DIR, filename)
-    video_resp = requests.get(download_url)
+    video_resp = requests.get(download_url, timeout=REQUEST_TIMEOUT)
+    if not video_resp.ok:
+        raise RuntimeError(f"Video download failed: HTTP {video_resp.status_code}")
     with open(out_path, "wb") as f:
         f.write(video_resp.content)
     return out_path

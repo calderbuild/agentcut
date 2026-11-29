@@ -17,10 +17,10 @@ HEADERS = {
     "Content-Type": "application/json",
 }
 
-# Shared HTTP session with default timeout
+# MiniMax protocol requests share a connection pool and explicit timeout.
 api_session = requests.Session()
 api_session.headers.update(HEADERS)
-api_session.timeout = 120
+REQUEST_TIMEOUT = 120
 
 
 def validate_config():

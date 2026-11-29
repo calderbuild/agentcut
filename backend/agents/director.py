@@ -1,6 +1,6 @@
 """Director Agent: understands user intent and creates a shot-by-shot outline."""
 import json
-from backend.config import MINIMAX_BASE_URL, api_session
+from backend.minimax import chat_content
 
 
 SYSTEM_PROMPT = """You are the Director of an AI film production team. Your job is to take the user's creative idea and break it down into a detailed shot-by-shot outline for a short video.
@@ -47,25 +47,7 @@ def _strip_markdown_fences(text: str) -> str:
 
 def _call_llm(messages: list, max_tokens: int = 2000) -> str:
     """Call MiniMax LLM and return the content string."""
-    url = f"{MINIMAX_BASE_URL}/text/chatcompletion_v2"
-    payload = {
-        "model": "MiniMax-M1",
-        "messages": messages,
-        "temperature": 0.7,
-        "max_tokens": max_tokens,
-    }
-    resp = api_session.post(url, json=payload)
-    resp.raise_for_status()
-    data = resp.json()
-
-    base_resp = data.get("base_resp", {})
-    if base_resp.get("status_code", 0) != 0:
-        raise RuntimeError(f"MiniMax API error: {base_resp.get('status_msg', 'unknown')} (code {base_resp.get('status_code')})")
-
-    content = data.get("choices", [{}])[0].get("message", {}).get("content", "")
-    if not content:
-        raise RuntimeError("MiniMax API returned empty response")
-    return content
+    return chat_content(messages, max_tokens)
 
 
 def run(user_prompt: str, duration: int = 30, num_shots: int = 3) -> dict:
