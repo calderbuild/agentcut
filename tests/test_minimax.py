@@ -1,6 +1,7 @@
 """Exercise the production agents with an in-memory HTTP transport."""
+import io
 import json
-from contextlib import ExitStack
+from contextlib import ExitStack, redirect_stdout
 import tempfile
 import unittest
 from pathlib import Path
@@ -9,6 +10,7 @@ from urllib.parse import urlsplit
 
 import requests
 
+from backend import test_minimax as live_check
 from backend.agents import director, music, script, visual, voice
 
 
@@ -143,3 +145,35 @@ class AgentProtocolTests(unittest.TestCase):
                 self.replies.append(response({"choices": choices}))
                 with self.assertRaisesRegex(RuntimeError, "MiniMax API returned empty response"):
                     director.run("theme")
+
+
+    def test_smoke_command_exercises_real_agents_and_publishes_original_filenames(self):
+        self.replies.extend([
+            response({"data": {"audio": "ff"}}), response({"task_id": "T1"}),
+            response({"status": "Success", "file_id": "F1"}),
+            response({"file": {"download_url": "https://media.invalid/clip"}}), response(b"video"),
+        ])
+        with (
+            patch.object(live_check, "OUTPUT_DIR", self.out),
+            patch.object(live_check, "validate_config"),
+            redirect_stdout(io.StringIO()),
+        ):
+            self.assertEqual(live_check.main(), 0)
+        self.assertEqual(Path(self.out, "test_tts.mp3").read_bytes(), bytes.fromhex("ff"))
+        self.assertEqual(Path(self.out, "test_video.mp4").read_bytes(), b"video")
+        self.assertEqual(sorted(path.name for path in Path(self.out).iterdir()), ["test_tts.mp3", "test_video.mp4"])
+
+    def test_smoke_command_fails_if_video_was_only_queued(self):
+        self.replies.extend([
+            response({"data": {"audio": "ff"}}), response({"task_id": "T1"}),
+            response({"status": "Fail", "error_message": "provider failed"}),
+        ])
+        summary = io.StringIO()
+        with (
+            patch.object(live_check, "OUTPUT_DIR", self.out),
+            patch.object(live_check, "validate_config"),
+            redirect_stdout(summary),
+        ):
+            self.assertEqual(live_check.main(), 1)
+        self.assertIn("Video: FAIL", summary.getvalue())
+        self.assertEqual(sorted(path.name for path in Path(self.out).iterdir()), ["test_tts.mp3"])

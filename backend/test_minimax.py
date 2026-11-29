@@ -1,140 +1,48 @@
-"""Test MiniMax API connectivity: video generation, TTS, and music."""
-import os
+"""Run the live TTS and video smoke checks with a configured MiniMax account."""
 import sys
-import json
-import time
-import requests
-from dotenv import load_dotenv
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
-load_dotenv(os.path.join(os.path.dirname(__file__), '..', '.env'))
+# Support the documented "python backend/test_minimax.py" entry point.
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-API_KEY = os.getenv("MINIMAX_API_KEY")
-HEADERS = {
-    "Authorization": f"Bearer {API_KEY}",
-    "Content-Type": "application/json",
-}
+from backend.agents import visual, voice
+from backend.config import OUTPUT_DIR, validate_config
 
 
-def test_tts():
-    """Test TTS API (synchronous, fastest to verify)."""
-    print("\n=== Testing TTS (Speech-2.6-HD) ===")
-    url = "https://api.minimax.io/v1/t2a_v2"
-    payload = {
-        "model": "speech-2.6-hd",
-        "text": "Welcome to AgentCut, your AI film crew.",
-        "stream": False,
-        "voice_setting": {
-            "voice_id": "English_expressive_narrator",
-            "speed": 1,
-            "vol": 1,
-            "pitch": 0,
-        },
-        "audio_setting": {
-            "sample_rate": 32000,
-            "bitrate": 128000,
-            "format": "mp3",
-            "channel": 1,
-        },
-    }
-    resp = requests.post(url, headers=HEADERS, json=payload)
-    if resp.status_code != 200:
-        print(f"FAIL: status={resp.status_code}, body={resp.text[:500]}")
-        return False
-
-    data = resp.json()
-    if "data" in data and "audio" in data["data"]:
-        audio_bytes = bytes.fromhex(data["data"]["audio"])
-        out_path = os.path.join(os.path.dirname(__file__), "output", "test_tts.mp3")
-        with open(out_path, "wb") as f:
-            f.write(audio_bytes)
-        print(f"OK: saved {len(audio_bytes)} bytes to {out_path}")
-        return True
-    else:
-        print(f"FAIL: unexpected response: {json.dumps(data, indent=2)[:500]}")
-        return False
-
-
-def test_video_create():
-    """Test video generation task creation (does not wait for completion)."""
-    print("\n=== Testing Video Generation (Hailuo) ===")
-    url = "https://api.minimax.io/v1/video_generation"
-    payload = {
-        "prompt": "A futuristic city skyline at sunset with flying cars and neon lights, cinematic style, smooth camera pan from left to right.",
-        "model": "MiniMax-Hailuo-2.3",
+def main() -> int:
+    validate_config()
+    sample = {"shots": [{
+        "shot_number": 1,
         "duration": 6,
-        "resolution": "1080P",
-    }
-    resp = requests.post(url, headers=HEADERS, json=payload)
-    if resp.status_code != 200:
-        print(f"FAIL: status={resp.status_code}, body={resp.text[:500]}")
-        return None
+        "narration": "Welcome to AgentCut, your AI film crew.",
+        "video_prompt": (
+            "A futuristic city skyline at sunset with flying cars and neon lights, "
+            "cinematic style, smooth camera pan from left to right."
+        ),
+    }]}
+    checks = [
+        ("TTS", voice, "audio_path", "test_tts.mp3"),
+        ("Video", visual, "video_path", "test_video.mp4"),
+    ]
+    passed = []
+    with TemporaryDirectory(dir=OUTPUT_DIR) as temp_dir:
+        for label, agent, path_field, filename in checks:
+            print(f"\nTesting {label}...")
+            try:
+                result = agent.run(sample, output_dir=temp_dir)
+                output = Path(result[0][path_field]).replace(Path(OUTPUT_DIR, filename))
+                print(f"OK: saved {output.stat().st_size} bytes to {output}")
+                passed.append(label)
+            except Exception as error:
+                print(f"FAIL: {error}")
 
-    data = resp.json()
-    task_id = data.get("task_id")
-    if task_id:
-        print(f"OK: task_id={task_id}")
-        return task_id
-    else:
-        print(f"FAIL: no task_id in response: {json.dumps(data, indent=2)[:500]}")
-        return None
-
-
-def poll_video(task_id, max_wait=300):
-    """Poll video generation status until done."""
-    print(f"\n=== Polling Video Task {task_id} ===")
-    url = "https://api.minimax.io/v1/query/video_generation"
-    start = time.time()
-    while time.time() - start < max_wait:
-        time.sleep(10)
-        resp = requests.get(url, headers=HEADERS, params={"task_id": task_id})
-        data = resp.json()
-        status = data.get("status", "Unknown")
-        print(f"  status={status} ({int(time.time()-start)}s elapsed)")
-        if status == "Success":
-            return data.get("file_id")
-        elif status == "Fail":
-            print(f"  FAIL: {data.get('error_message', 'unknown error')}")
-            return None
-    print(f"  TIMEOUT after {max_wait}s")
-    return None
-
-
-def download_video(file_id):
-    """Download video by file_id."""
-    print(f"\n=== Downloading Video (file_id={file_id}) ===")
-    url = "https://api.minimax.io/v1/files/retrieve"
-    resp = requests.get(url, headers=HEADERS, params={"file_id": file_id})
-    data = resp.json()
-    download_url = data.get("file", {}).get("download_url")
-    if not download_url:
-        print(f"FAIL: no download_url: {json.dumps(data, indent=2)[:500]}")
-        return False
-
-    video_resp = requests.get(download_url)
-    out_path = os.path.join(os.path.dirname(__file__), "output", "test_video.mp4")
-    with open(out_path, "wb") as f:
-        f.write(video_resp.content)
-    print(f"OK: saved {len(video_resp.content)} bytes to {out_path}")
-    return True
+    print("\n=== Summary ===")
+    for label, *_ in checks:
+        print(f"{label}: {'PASS' if label in passed else 'FAIL'}")
+    return 0 if len(passed) == len(checks) else 1
 
 
 if __name__ == "__main__":
-    if not API_KEY:
-        print("ERROR: MINIMAX_API_KEY not set in .env")
-        sys.exit(1)
-
-    print(f"API Key: {API_KEY[:10]}...{API_KEY[-4:]}")
-
-    # Test 1: TTS (fast, synchronous)
-    tts_ok = test_tts()
-
-    # Test 2: Video generation (async, takes a few minutes)
-    task_id = test_video_create()
-    if task_id:
-        file_id = poll_video(task_id)
-        if file_id:
-            download_video(file_id)
-
-    print("\n=== Summary ===")
-    print(f"TTS: {'PASS' if tts_ok else 'FAIL'}")
-    print(f"Video: {'task created' if task_id else 'FAIL'}")
+    sys.exit(main())
