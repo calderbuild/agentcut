@@ -2,9 +2,10 @@
 import os
 from backend.artifacts import prepare_output
 from backend.minimax import write_audio
+from backend.production import ProgressCallback, ShotList, VoiceArtifact
 
 
-def generate_tts(text: str, filename: str, voice_id: str = "English_expressive_narrator", mood: str = "neutral", output_dir: str = None) -> str:
+def generate_tts(text: str, filename: str, voice_id: str = "English_expressive_narrator", mood: str = "neutral", output_dir: str | None = None) -> str:
     """Generate TTS audio for text, return local file path."""
 
     # Map mood to emotion parameter
@@ -43,10 +44,12 @@ def generate_tts(text: str, filename: str, voice_id: str = "English_expressive_n
     return write_audio("t2a_v2", payload, path, operation="TTS")
 
 
-def run(script: dict, on_progress=None, output_dir: str = None) -> list:
+def run(
+    script: ShotList, on_progress: ProgressCallback | None = None, output_dir: str | None = None,
+) -> list[VoiceArtifact]:
     """Generate voiceover for all shots. Returns list of audio file paths."""
     shots = script["shots"]
-    results = []
+    results: list[VoiceArtifact] = []
 
     for i, shot in enumerate(shots):
         narration = shot["narration"]

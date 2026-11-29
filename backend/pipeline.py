@@ -3,32 +3,25 @@ import logging
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
-from dataclasses import dataclass, field
 from typing import Callable
 
 from backend.agents import director, script, visual, voice, music, editor
 from backend.artifacts import OUTPUT_DIR, job_directory, prepare_output
+from backend.production import (
+    DEFAULT_DURATION, DEFAULT_INCLUDE_MUSIC, DEFAULT_NUM_SHOTS, PipelineEvent, PipelineResult,
+)
 
 logger = logging.getLogger("agentcut.pipeline")
 
 
-@dataclass
-class PipelineEvent:
-    stage: str
-    message: str
-    progress: float  # 0.0 to 1.0
-    data: dict = field(default_factory=dict)
-    timestamp: float = field(default_factory=time.time)
-
-
 def run_pipeline(
     user_prompt: str,
-    duration: int = 30,
-    num_shots: int = 3,
-    include_music: bool = True,
-    on_event: Callable[[PipelineEvent], None] = None,
-    job_id: str = None,
-) -> dict:
+    duration: int = DEFAULT_DURATION,
+    num_shots: int = DEFAULT_NUM_SHOTS,
+    include_music: bool = DEFAULT_INCLUDE_MUSIC,
+    on_event: Callable[[PipelineEvent], None] | None = None,
+    job_id: str | None = None,
+) -> PipelineResult:
     """Run the full video production pipeline.
 
     Args:
@@ -64,7 +57,7 @@ def run_pipeline(
             emit(stage, message, start + current / total * span)
         return report
 
-    result = {"stages": {}}
+    stages: dict[str, object] = {}
 
     # Stage 1: Director Agent
     emit("director", "Director is analyzing your creative vision...", 0.05)
@@ -72,7 +65,7 @@ def run_pipeline(
     with required_stage("director", "Director failed", 0.05):
         outline = director.run(user_prompt, duration, num_shots)
     logger.info("Director completed in %.1fs", time.time() - t0)
-    result["stages"]["director"] = outline
+    stages["director"] = outline
     emit("director", f"Outline ready: {outline['title']} ({len(outline['shots'])} shots)", 0.15,
          {"title": outline["title"], "shots": len(outline["shots"])})
 
@@ -82,7 +75,7 @@ def run_pipeline(
     with required_stage("script", "Script failed", 0.20):
         production_script = script.run(outline)
     logger.info("Script completed in %.1fs", time.time() - t0)
-    result["stages"]["script"] = production_script
+    stages["script"] = production_script
     # Send script preview data to frontend
     script_preview = [
         {"shot": s["shot_number"], "subtitle": s.get("subtitle", ""), "narration": s.get("narration", "")[:50]}
@@ -134,14 +127,14 @@ def run_pipeline(
         bgm_path = music_future.result()
     logger.info("Parallel stage (visual+voice+music) completed in %.1fs", time.time() - t0)
 
-    result["stages"]["visual"] = [
+    stages["visual"] = [
         {"shot": r["shot_number"], "path": r["video_path"]} for r in video_results
     ]
-    result["stages"]["voice"] = [
+    stages["voice"] = [
         {"shot": r["shot_number"], "path": r["audio_path"]} for r in voice_results
     ]
     if bgm_path:
-        result["stages"]["music"] = {"path": bgm_path}
+        stages["music"] = {"path": bgm_path}
 
     # Stage 4: Editor Agent
     emit("editor", "Editor is compositing the final video...", 0.80)
@@ -154,7 +147,6 @@ def run_pipeline(
         )
     logger.info("Editor completed in %.1fs", time.time() - t0)
 
-    result["output_path"] = output_path
     emit("complete", "Your video is ready!", 1.0, {"output_path": output_path})
 
-    return result
+    return {"stages": stages, "output_path": output_path}

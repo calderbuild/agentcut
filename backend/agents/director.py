@@ -1,6 +1,7 @@
 """Director Agent: understands user intent and creates a shot-by-shot outline."""
 import json
 from backend.minimax import chat_content
+from backend.production import DEFAULT_DURATION, DEFAULT_NUM_SHOTS, Outline
 
 
 SYSTEM_PROMPT = """You are the Director of an AI film production team. Your job is to take the user's creative idea and break it down into a detailed shot-by-shot outline for a short video.
@@ -50,7 +51,7 @@ def _call_llm(messages: list, max_tokens: int = 2000) -> str:
     return chat_content(messages, max_tokens)
 
 
-def run(user_prompt: str, duration: int = 30, num_shots: int = 3) -> dict:
+def run(user_prompt: str, duration: int = DEFAULT_DURATION, num_shots: int = DEFAULT_NUM_SHOTS) -> Outline:
     """Generate a shot outline from user's creative prompt."""
     user_message = (
         f"Create a {duration}-second video with {num_shots} shots.\n"

@@ -5,9 +5,10 @@ import json
 from pathlib import Path
 
 from backend.artifacts import prepare_output
+from backend.production import ProgressCallback, ScriptShot, ShotList, VideoArtifact, VoiceArtifact
 
 
-def get_media_duration(filepath: str) -> float:
+def get_media_duration(filepath: str | Path) -> float:
     """Get duration of a media file in seconds using ffprobe."""
     result = subprocess.run(
         ["ffprobe", "-v", "quiet", "-print_format", "json", "-show_format", filepath],
@@ -17,7 +18,7 @@ def get_media_duration(filepath: str) -> float:
     return float(info["format"]["duration"])
 
 
-def create_subtitle_file(shots: list, video_durations: list, output_dir: Path) -> str:
+def create_subtitle_file(shots: list[ScriptShot], video_durations: list[float], output_dir: Path) -> str:
     """Create an SRT subtitle file from shot data."""
     srt_path = os.path.join(output_dir, "subtitles.srt")
     offset = 0.0
@@ -62,12 +63,12 @@ def _concat(paths: list[str], manifest: Path, output: Path) -> Path:
 
 
 def run(
-    video_results: list,
-    voice_results: list,
-    script: dict,
-    bgm_path: str = None,
-    on_progress=None,
-    output_dir: str = None,
+    video_results: list[VideoArtifact],
+    voice_results: list[VoiceArtifact],
+    script: ShotList,
+    bgm_path: str | None = None,
+    on_progress: ProgressCallback | None = None,
+    output_dir: str | None = None,
 ) -> str:
     """Composite final video with voiceover, music, and subtitles. Returns output path."""
     directory = Path(prepare_output(output_dir))

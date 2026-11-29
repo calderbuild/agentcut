@@ -9,7 +9,7 @@ import time
 import uuid
 
 from backend.artifacts import job_directory
-from backend.pipeline import PipelineEvent
+from backend.production import PipelineEvent
 
 logger = logging.getLogger("agentcut.jobs")
 

@@ -6,6 +6,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from backend.config import REQUEST_TIMEOUT
 from backend.artifacts import prepare_output
 from backend.minimax import request_json
+from backend.production import ProgressCallback, ScriptShot, ShotList, VideoArtifact
 
 
 def create_video_task(prompt: str, duration: int = 6) -> str:
@@ -43,7 +44,7 @@ def poll_task(task_id: str, max_wait: int = 300) -> str:
     raise TimeoutError(f"Video generation timed out after {max_wait}s")
 
 
-def download_file(file_id: str, filename: str, output_dir: str = None) -> str:
+def download_file(file_id: str, filename: str, output_dir: str | None = None) -> str:
     """Download video file by file_id, return local path."""
     data = request_json("GET", "files/retrieve", params={"file_id": file_id})
     download_url = data["file"]["download_url"]
@@ -60,7 +61,7 @@ def download_file(file_id: str, filename: str, output_dir: str = None) -> str:
     return out_path
 
 
-def generate_single_shot(shot: dict, index: int, output_dir: str = None) -> dict:
+def generate_single_shot(shot: ScriptShot, index: int, output_dir: str | None = None) -> VideoArtifact:
     """Generate video for a single shot. Returns dict with shot info and local path."""
     prompt = shot["video_prompt"]
     duration = shot.get("duration", 6)
@@ -77,10 +78,12 @@ def generate_single_shot(shot: dict, index: int, output_dir: str = None) -> dict
     }
 
 
-def run(script: dict, on_progress=None, output_dir: str = None) -> list:
+def run(
+    script: ShotList, on_progress: ProgressCallback | None = None, output_dir: str | None = None,
+) -> list[VideoArtifact]:
     """Generate video clips for all shots in parallel. Returns list of shot results."""
     shots = script["shots"]
-    results = [None] * len(shots)
+    results: dict[int, VideoArtifact] = {}
 
     with ThreadPoolExecutor(max_workers=3) as executor:
         futures = {}
@@ -95,4 +98,4 @@ def run(script: dict, on_progress=None, output_dir: str = None) -> list:
             if on_progress:
                 on_progress(f"Shot {idx + 1} video ready", idx + 1, len(shots))
 
-    return results
+    return [results[index] for index in range(len(shots))]

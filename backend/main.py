@@ -18,6 +18,7 @@ from backend.jobs import Job, JobRegistry
 from backend.pipeline import run_pipeline
 from backend.artifacts import OUTPUT_DIR
 from backend.config import validate_config
+from backend.production import DEFAULT_DURATION, DEFAULT_INCLUDE_MUSIC, DEFAULT_NUM_SHOTS
 
 logging.basicConfig(
     level=logging.INFO,
@@ -61,9 +62,9 @@ app.add_middleware(
 
 class CreateVideoRequest(BaseModel):
     prompt: str = Field(..., min_length=1, max_length=1000)
-    duration: int = Field(default=30, ge=18, le=30)
-    num_shots: int = Field(default=3, ge=1, le=5)
-    include_music: bool = True
+    duration: int = Field(default=DEFAULT_DURATION, ge=18, le=30)
+    num_shots: int = Field(default=DEFAULT_NUM_SHOTS, ge=1, le=5)
+    include_music: bool = DEFAULT_INCLUDE_MUSIC
 
 
 def _get_job(job_id: str) -> Job:

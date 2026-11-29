@@ -1,6 +1,7 @@
 """Script Agent: refines the Director's outline into production-ready prompts."""
 import json
 from backend.minimax import chat_content
+from backend.production import Outline, ProductionScript
 
 
 SYSTEM_PROMPT = """You are the Scriptwriter of an AI film production team. You take the Director's shot outline and refine each shot into production-ready specifications.
@@ -41,7 +42,7 @@ def _call_llm(messages: list, max_tokens: int = 3000) -> str:
     return chat_content(messages, max_tokens)
 
 
-def run(outline: dict) -> dict:
+def run(outline: Outline) -> ProductionScript:
     """Refine Director's outline into production-ready shot specifications."""
     user_message = (
         f"Video title: {outline['title']}\n"

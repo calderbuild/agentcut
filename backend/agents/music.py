@@ -2,9 +2,13 @@
 import os
 from backend.artifacts import prepare_output
 from backend.minimax import write_audio
+from backend.production import ProgressCallback
 
 
-def run(style: str, mood: str, total_duration: int, on_progress=None, output_dir: str = None) -> str:
+def run(
+    style: str, mood: str, total_duration: int,
+    on_progress: ProgressCallback | None = None, output_dir: str | None = None,
+) -> str:
     """Generate background music matching the video mood. Returns local file path."""
     if on_progress:
         on_progress("Generating background music...", 0, 1)
