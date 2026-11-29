@@ -67,13 +67,44 @@ class EditorContract(unittest.TestCase):
                             "ffprobe", "-v", "error", "-show_streams", "-of", "json", result,
                         ]))["streams"]
                         self.assertEqual([s["codec_name"] for s in info], ["h264", "aac"])
+                        self.assertEqual(info[0]["pix_fmt"], "yuv420p")
                         self.assertAlmostEqual(float(info[0]["duration"]), 1, delta=0.05)
                         frames.append(ffmpeg("-i", result, "-frames:v", 1, "-f", "rawvideo", "-pix_fmt", "gray", "-"))
                         pcm = ffmpeg("-i", result, "-map", "0:a", "-f", "s16le", "-ar", 8000, "-ac", 1, "-")
-                        samples = array("h", pcm)[400:1200]
-                        music_energy = tone_strength(samples, 880)
-                        voice_energy = tone_strength(samples, 440)
+                        all_samples = array("h", pcm)
+                        early_samples = all_samples[400:1200]
+                        music_energy = tone_strength(early_samples, 880)
+                        voice_energy = tone_strength(early_samples, 440)
                         self.assertGreater(voice_energy, 0)
                         self.assertEqual(music_energy > voice_energy * 0.03, bgm)
+                        # After short narration ends (~0.36s), BGM must keep playing rather than cutting off.
+                        late_samples = all_samples[4800:7200]
+                        late_music_energy = tone_strength(late_samples, 880)
+                        if bgm:
+                            self.assertGreater(late_music_energy, 10000)
+                        else:
+                            self.assertLess(late_music_energy, 1000)
                 if len(frames) == 2:
                     self.assertNotEqual(*frames)
+
+    def test_subtitle_time_rounding_and_multiline_cleanup(self):
+        self.assertEqual(editor._format_time(0.9999), "00:00:01,000")
+        self.assertEqual(editor._format_time(3661.9996), "01:01:02,000")
+        with tempfile.TemporaryDirectory() as tmp:
+            srt = editor.create_subtitle_file(
+                [{"shot_number": 1, "video_prompt": "p", "narration": "n", "subtitle": "Line 1\r\n\r\nLine 2\n"}],
+                [0.9999],
+                Path(tmp),
+            )
+            self.assertEqual(Path(srt).read_text(encoding="utf-8"), "1\n00:00:00,000 --> 00:00:01,000\nLine 1\nLine 2\n\n")
+
+    def test_empty_inputs_and_ffmpeg_errors_include_stderr(self):
+        with self.assertRaisesRegex(ValueError, "no video clips"):
+            editor.run([], [{"shot_number": 1, "audio_path": "a.mp3"}], {"shots": []})
+        with self.assertRaisesRegex(ValueError, "no voiceover clips"):
+            editor.run([{"shot_number": 1, "video_path": "v.mp4", "duration": 6}], [], {"shots": []})
+        with tempfile.TemporaryDirectory() as tmp:
+            bad_file = Path(tmp, "corrupt.mp4")
+            bad_file.write_bytes(b"not a media file")
+            with self.assertRaisesRegex(RuntimeError, r"ffprobe failed \(exit \d+\):"):
+                editor.get_media_duration(bad_file)

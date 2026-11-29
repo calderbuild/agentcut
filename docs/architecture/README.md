@@ -29,16 +29,16 @@ flowchart LR
 | 要改的概念 | 权威位置与接口 | 直接验证 |
 | --- | --- | --- |
 | 分镜、剧本、素材、事件、制作默认值 | `backend/production.py` 定义跨阶段数据。导演产出 Outline，编剧补齐 ProductionScript；媒体阶段只要求 ShotList。额外 JSON 字段随原字典传递 | Pyright、`test_minimax.py`、`test_pipeline.py` |
-| HTTP、SSE 与服务生命周期 | `backend/main.py` 的 CreateVideoRequest 定义输入范围。路由负责状态码、SSE 帧和下载响应，静态资源最后挂载 | `test_jobs_http.py` |
-| 任务 ID、状态、事件、下载与到期 | `backend/jobs.py` 的 JobRegistry 在事件循环内写入 Job。工作线程投递事件，读取方取快照或保存订阅时的 Job 引用 | `test_jobs_lifecycle.py` |
+| HTTP、SSE 与服务生命周期 | `backend/main.py` 的 CreateVideoRequest 校验并裁剪空白输入。路由负责状态码（含并发上限 429 与缺失文件 404）、事件驱动 SSE 帧/心跳和下载响应，静态资源最后挂载 | `test_jobs_http.py` |
+| 任务 ID、状态、事件、下载与到期 | `backend/jobs.py` 的 JobRegistry 在事件循环内写入 Job，并通过事件通知唤醒 SSE、按需限制并发任务数。工作线程投递事件，读取方取快照或保存订阅时的 Job 引用 | `test_jobs_lifecycle.py` |
 | 任务目录、产物归属 | `backend/artifacts.py` 提供默认输出位置和原子目录预留。注册表记录实际取得的目录，剪辑器和下载接口传递最终路径 | HTTP 的旧目录碰撞、预留失败测试；生命周期回收测试 |
-| 制作顺序、进度、失败归属 | `backend/pipeline.py` 的 run_pipeline 顺序运行导演和编剧，并行启动视觉、配音、配乐，最后等待素材进入剪辑 | `test_pipeline.py` |
-| 模型能力与请求参数 | 六个文件各有一个生产入口 `backend/agents/<stage>.py:run`。视觉最多并行处理三个镜头并按剧本顺序返回。配音逐镜头生成 | `test_minimax.py`、HTTP 成片回归 |
-| MiniMax 协议、配置和重试 | `backend/config.py` 读取项目根目录的环境配置，初始化共享 Session。 `backend/minimax.py` 检查 HTTP 和业务状态，解码 chat、音频及文件响应。视觉 Agent 掌握任务轮询节奏 | `test_minimax.py` |
-| 时间线、字幕与编码 | `backend/agents/editor.py:run` 用 ffprobe 实测时长，生成 SRT，再合成 H.264 和 AAC。配乐与字幕滤镜分别可选 | `test_editor.py` 使用真实二进制、像素与音频样本 |
-| 页面、阶段卡片和样式 | `frontend/index.html` 包含表单、预览、结果和卡片；卡片 ID 关联服务端阶段，卡片 CSS 负责状态样式。事件与模型文案经文本节点显示 | `tests/frontend.test.cjs`、`test_architecture.py` |
-| 浏览器传输 | `frontend/jobs.js` 提供 createJob 与 watchJob。断流后从状态接口读取已有事件序号之后的历史，两条路径共用绘制函数 | `tests/frontend.test.cjs` |
-| 开发与部署 | Python 依赖在 `backend/requirements.txt`，镜像使用 Python 3.11 和 ffmpeg，可选 Compose 卷映射成片目录。页面直接作为静态资源提供 | `.github/workflows/contracts.yml`、`tests/` |
+| 制作顺序、进度、失败归属 | `backend/pipeline.py` 的 run_pipeline 顺序运行导演和编剧并校验非空镜头，并行启动视觉、配音、配乐（必选阶段先失败先上报），最后等待素材进入剪辑 | `test_pipeline.py` |
+| 模型能力与请求参数 | 六个文件各有一个生产入口 `backend/agents/<stage>.py:run`。视觉最多并行处理三个镜头，按已完成数汇报进度并按剧本顺序返回。配音逐镜头生成并拦截空旁白 | `test_minimax.py`、HTTP 成片回归 |
+| MiniMax 协议、配置和重试 | `backend/config.py` 读取项目根目录的环境配置与可选运维参数，提供线程隔离的 `get_api_session()`。`backend/minimax.py` 检查 HTTP、JSON 对象形状和业务状态，原子写入音频与流式下载的视频。视觉 Agent 掌握任务轮询节奏 | `test_minimax.py` |
+| 时间线、字幕与编码 | `backend/agents/editor.py:run` 用 ffprobe 实测时长，生成无毫秒溢出的 SRT，通过循环 BGM 与 `amix duration=longest:normalize=0` 避免旁白结束后音乐截断，输出 `yuv420p` + `faststart` 的 H.264/AAC | `test_editor.py` 使用真实二进制、像素与前后段音频样本 |
+| 页面、阶段卡片和样式 | `frontend/index.html` 包含响应式表单、预设/示例提示词、预览、结果和 2/3/6 列自适应卡片；卡片 ID 关联服务端阶段，日志按后端时间戳展示，估价统一为 USD | `tests/frontend.test.cjs`、`test_architecture.py` |
+| 浏览器传输 | `frontend/jobs.js` 提供 `checkHealth`、`createJob` 与可取消的 `watchJob`。终态或重启制作立即关闭旧流与定时器，断流后从状态接口回放未消费事件 | `tests/frontend.test.cjs` |
+| 开发与部署 | Python 依赖在 `backend/requirements.txt`，镜像使用 Python 3.11、ffmpeg、`.dockerignore` 与 `HEALTHCHECK`，可选 Compose 卷映射成片目录。页面直接作为静态资源提供 | `.github/workflows/contracts.yml`、`tests/` |
 
 ## 状态与持久化
 

@@ -49,10 +49,14 @@ def run(
 ) -> list[VoiceArtifact]:
     """Generate voiceover for all shots. Returns list of audio file paths."""
     shots = script["shots"]
+    if not shots:
+        raise ValueError("Voice agent received no shots")
     results: list[VoiceArtifact] = []
 
     for i, shot in enumerate(shots):
-        narration = shot["narration"]
+        narration = shot["narration"].strip()
+        if not narration:
+            raise ValueError(f"Shot {shot['shot_number']} has empty narration")
         mood = shot.get("mood", "neutral")
         filename = f"voice_{i + 1}.mp3"
         path = generate_tts(narration, filename, mood=mood, output_dir=output_dir)

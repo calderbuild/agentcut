@@ -195,3 +195,71 @@ test('script preview and event log preserve literal text including angle bracket
   assert.equal(preview.children[0].children[1].children[1].textContent, literal + '...');
   assert.equal(log.children[0].children[2].textContent, literal);
 });
+
+test('watchJob ignores onerror after done and stop cancels pending polls', async () => {
+  let cleared = 0;
+  let nextTimerId = 1;
+  const timers = new Map();
+  let source;
+  const events = [];
+  const context = vm.createContext({
+    EventSource: class {
+      constructor(url) { this.url = url; source = this; }
+      close() { this.closed = true; }
+    },
+    fetch: async () => ({ok: true, status: 200, json: async () => ({status: 'running', events: [], progress: 0})}),
+    setTimeout: (fn) => { const id = nextTimerId++; timers.set(id, fn); return id; },
+    clearTimeout: (id) => { if (timers.delete(id)) cleared++; },
+  });
+  vm.runInContext(jobsScript, context);
+
+  context.watchJob('jobA', (e) => events.push(e));
+  source.onmessage({data: JSON.stringify({stage: 'done', message: 'Pipeline finished', progress: 1, data: {status: 'completed'}})});
+  source.onerror();
+  assert.equal(timers.size, 0);
+  assert.equal(events.length, 1);
+
+  const stop = context.watchJob('jobB', (e) => events.push(e));
+  source.onerror();
+  assert.equal(timers.size, 1);
+  stop();
+  assert.equal(cleared, 1);
+  assert.equal(timers.size, 0);
+  source.onmessage({data: JSON.stringify({stage: 'director', message: 'late', progress: 0.1, data: {}})});
+  assert.equal(events.length, 1);
+});
+
+test('checkHealth reports backend availability and cost estimate tracks shots and music', async () => {
+  let ok = true;
+  const context = vm.createContext({
+    fetch: async (url) => {
+      assert.equal(url, '/api/health');
+      return {ok, json: async () => ({status: ok ? 'ok' : 'down'})};
+    },
+  });
+  vm.runInContext(jobsScript, context);
+  vm.runInContext(script, context);
+  assert.equal(await context.checkHealth(), true);
+  ok = false;
+  assert.equal(await context.checkHealth(), false);
+  assert.equal(context.estimateCostUSD(3, true), '~$0.52');
+  assert.equal(context.estimateCostUSD(3, false), '~$0.47');
+  assert.equal(context.estimateCostUSD(5, true), '~$0.83');
+});
+
+test('addLog formats backend event timestamp when supplied', () => {
+  function element() {
+    return {
+      children: [],
+      append(...children) { this.children.push(...children); },
+    };
+  }
+  const log = element();
+  const context = vm.createContext({
+    document: {createElement: element, getElementById: () => log},
+  });
+  vm.runInContext(script, context);
+  const ts = 1700000000;
+  context.addLog('director', 'Outline ready', null, ts);
+  assert.equal(log.children[0].children[0].textContent, new Date(ts * 1000).toLocaleTimeString());
+});

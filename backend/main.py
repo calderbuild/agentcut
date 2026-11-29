@@ -7,17 +7,23 @@ import json
 import logging
 import os
 import time
-from typing import AsyncGenerator
-from fastapi import FastAPI, HTTPException
+from typing import AsyncGenerator, cast
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse, FileResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
-from backend.jobs import Job, JobRegistry
+from backend.jobs import Job, JobCapacityError, JobRegistry
 from backend.pipeline import run_pipeline
 from backend.artifacts import OUTPUT_DIR
-from backend.config import validate_config
+from backend.config import (
+    CLEANUP_INTERVAL_SECONDS,
+    CORS_ORIGINS,
+    JOB_TTL_SECONDS,
+    MAX_CONCURRENT_JOBS,
+    validate_config,
+)
 from backend.production import DEFAULT_DURATION, DEFAULT_INCLUDE_MUSIC, DEFAULT_NUM_SHOTS
 
 logging.basicConfig(
@@ -29,13 +35,14 @@ logger = logging.getLogger("agentcut")
 
 validate_config()
 
-jobs = JobRegistry(OUTPUT_DIR)
+jobs = JobRegistry(OUTPUT_DIR, max_concurrent_jobs=MAX_CONCURRENT_JOBS)
+_SSE_HEARTBEAT_SECONDS = 15.0
 
 
 async def _cleanup_old_jobs():
     while True:
-        await asyncio.sleep(600)
-        jobs.expire(time.time() - 3600)
+        await asyncio.sleep(CLEANUP_INTERVAL_SECONDS)
+        jobs.expire(time.time() - JOB_TTL_SECONDS)
 
 
 @asynccontextmanager
@@ -54,7 +61,7 @@ app = FastAPI(title="AgentCut", description="AI Director - Multi-Agent Video Pro
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=CORS_ORIGINS,
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -65,6 +72,11 @@ class CreateVideoRequest(BaseModel):
     duration: int = Field(default=DEFAULT_DURATION, ge=18, le=30)
     num_shots: int = Field(default=DEFAULT_NUM_SHOTS, ge=1, le=5)
     include_music: bool = DEFAULT_INCLUDE_MUSIC
+
+    @field_validator("prompt", mode="before")
+    @classmethod
+    def _strip_prompt(cls, value):
+        return value.strip() if isinstance(value, str) else value
 
 
 def _get_job(job_id: str) -> Job:
@@ -77,7 +89,10 @@ def _get_job(job_id: str) -> Job:
 @app.post("/api/create")
 async def create_video(req: CreateVideoRequest):
     """Start a new video production job."""
-    job_id = jobs.submit(partial(run_pipeline, req.prompt, req.duration, req.num_shots, req.include_music))
+    try:
+        job_id = jobs.submit(partial(run_pipeline, req.prompt, req.duration, req.num_shots, req.include_music))
+    except JobCapacityError as exc:
+        raise HTTPException(status_code=429, detail=str(exc)) from exc
     logger.info("Job %s: created (prompt=%r, duration=%d, shots=%d, music=%s)",
                 job_id, req.prompt[:60], req.duration, req.num_shots, req.include_music)
     return {"job_id": job_id}
@@ -90,7 +105,7 @@ async def get_status(job_id: str):
 
 
 @app.get("/api/stream/{job_id}")
-async def stream_events(job_id: str):
+async def stream_events(job_id: str, request: Request = cast(Request, None)):
     """SSE stream for real-time progress updates."""
     job = _get_job(job_id)
 
@@ -112,12 +127,21 @@ async def stream_events(job_id: str):
                 yield f"data: {json.dumps(final)}\n\n"
                 break
 
-            await asyncio.sleep(1)
+            if request is not None and await request.is_disconnected():
+                break
+
+            updated = await jobs.wait_for_update(job_id, timeout=_SSE_HEARTBEAT_SECONDS)
+            if not updated and not job.finished and last_idx == len(job.events):
+                yield ": keepalive\n\n"
 
     return StreamingResponse(
         event_generator(),
         media_type="text/event-stream",
-        headers={"Cache-Control": "no-cache", "Connection": "keep-alive"},
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
     )
 
 
@@ -128,6 +152,10 @@ class VideoDownload(FileResponse):
 
     async def __call__(self, scope, receive, send):
         with jobs.hold_output(self.job_id):
+            if not os.path.isfile(self.path):
+                response = JSONResponse({"detail": "Video file not found"}, status_code=404)
+                await response(scope, receive, send)
+                return
             await super().__call__(scope, receive, send)
 
 
@@ -137,6 +165,8 @@ async def download_video(job_id: str):
     job = _get_job(job_id)
     if job.status != "completed" or not job.output_path:
         raise HTTPException(status_code=400, detail="Video not ready")
+    if not os.path.isfile(job.output_path):
+        raise HTTPException(status_code=404, detail="Video file not found")
     return VideoDownload(job_id, job.output_path)
 
 
@@ -153,4 +183,5 @@ if os.path.isdir(_frontend_dir):
 
 if __name__ == "__main__":
     import uvicorn
-    uvicorn.run("backend.main:app", host="0.0.0.0", port=8000, reload=True)
+    reload_enabled = os.getenv("AGENTCUT_RELOAD", "").lower() in ("1", "true", "yes")
+    uvicorn.run("backend.main:app", host="0.0.0.0", port=8000, reload=reload_enabled)

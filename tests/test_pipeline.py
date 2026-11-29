@@ -124,3 +124,38 @@ class PipelineContract(unittest.TestCase):
                     pipeline.run_pipeline("theme", on_event=observe)
                 self.assertIs(caught.exception, error)
                 self.assertFalse(any(e.data.get("level") in ("error", "warning") for e in events))
+
+    def test_empty_shots_are_attributed_to_the_producing_stage(self):
+        cases = (
+            ("director", {"title": "Title", "style": "ink", "total_duration": 18, "shots": []}),
+            ("script", {"shots": []}),
+        )
+        for stage, value in cases:
+            with self.subTest(stage=stage):
+                self.events.clear()
+                with patch.object(getattr(pipeline, stage), "run", return_value=value):
+                    with self.assertRaisesRegex(RuntimeError, f"{stage.capitalize()} agent failed: .*no shots"):
+                        self.render()
+                failures = [e.stage for e in self.events if e.data.get("level") == "error"]
+                self.assertEqual(failures, [stage])
+                self.agents["editor"].assert_not_called()
+
+    def test_parallel_voice_failure_reports_voice_before_visual_finishes(self):
+        import threading
+        voice_failed = threading.Event()
+
+        def slow_visual(*args, **kwargs):
+            voice_failed.wait(2)
+            return self.agents["visual"].return_value
+
+        def failing_voice(*args, **kwargs):
+            voice_failed.set()
+            raise ValueError("tts down")
+
+        self.agents["visual"].side_effect = slow_visual
+        self.agents["voice"].side_effect = failing_voice
+        with self.assertRaisesRegex(RuntimeError, "^Voice agent failed: tts down$"):
+            self.render()
+        failures = [e.stage for e in self.events if e.data.get("level") == "error"]
+        self.assertEqual(failures, ["voice"])
+        self.agents["editor"].assert_not_called()

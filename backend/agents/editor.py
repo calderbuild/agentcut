@@ -7,15 +7,36 @@ from pathlib import Path
 from backend.artifacts import prepare_output
 from backend.production import ProgressCallback, ScriptShot, ShotList, VideoArtifact, VoiceArtifact
 
+_FFMPEG_TIMEOUT = 300
+_FFPROBE_TIMEOUT = 30
+
+
+def _run_media_cmd(cmd: list[str | Path], *, cwd: Path | None = None, timeout: int = _FFMPEG_TIMEOUT) -> subprocess.CompletedProcess[str]:
+    result = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=timeout)
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout or "").strip()
+        if len(detail) > 500:
+            detail = "..." + detail[-500:]
+        raise RuntimeError(f"{cmd[0]} failed (exit {result.returncode}): {detail or 'no output'}")
+    return result
+
 
 def get_media_duration(filepath: str | Path) -> float:
     """Get duration of a media file in seconds using ffprobe."""
-    result = subprocess.run(
-        ["ffprobe", "-v", "quiet", "-print_format", "json", "-show_format", filepath],
-        capture_output=True, text=True,
+    result = _run_media_cmd(
+        ["ffprobe", "-v", "error", "-print_format", "json", "-show_format", filepath],
+        timeout=_FFPROBE_TIMEOUT,
     )
     info = json.loads(result.stdout)
-    return float(info["format"]["duration"])
+    duration = float(info["format"]["duration"])
+    if duration <= 0:
+        raise RuntimeError(f"ffprobe returned non-positive duration ({duration}) for {filepath}")
+    return duration
+
+
+def _clean_subtitle_text(text: str) -> str:
+    lines = [line.strip() for line in text.replace("\r\n", "\n").replace("\r", "\n").split("\n")]
+    return "\n".join(line for line in lines if line)
 
 
 def create_subtitle_file(shots: list[ScriptShot], video_durations: list[float], output_dir: Path) -> str:
@@ -28,7 +49,7 @@ def create_subtitle_file(shots: list[ScriptShot], video_durations: list[float], 
             duration = video_durations[i] if i < len(video_durations) else shot.get("duration", 6)
             start = offset
             end = offset + duration
-            subtitle_text = shot.get("subtitle", shot.get("narration", ""))
+            subtitle_text = _clean_subtitle_text(shot.get("subtitle", shot.get("narration", "")))
 
             f.write(f"{i + 1}\n")
             f.write(f"{_format_time(start)} --> {_format_time(end)}\n")
@@ -40,25 +61,27 @@ def create_subtitle_file(shots: list[ScriptShot], video_durations: list[float], 
 
 
 def _format_time(seconds: float) -> str:
-    """Format seconds to SRT time format HH:MM:SS,mmm."""
-    h = int(seconds // 3600)
-    m = int((seconds % 3600) // 60)
-    s = int(seconds % 60)
-    ms = int((seconds % 1) * 1000)
-    return f"{h:02d}:{m:02d}:{s:02d},{ms:03d}"
+    """Format seconds to SRT time format HH:MM:SS,mmm without millisecond overflow."""
+    total_ms = max(0, round(seconds * 1000))
+    total_seconds, ms = divmod(total_ms, 1000)
+    minutes, s = divmod(total_seconds, 60)
+    hours, m = divmod(minutes, 60)
+    return f"{hours:02d}:{m:02d}:{s:02d},{ms:03d}"
 
 
 def _concat(paths: list[str], manifest: Path, output: Path) -> Path:
     """Join streams without re-encoding, using the concat demuxer's quoting rules."""
+    if not paths:
+        raise ValueError(f"No media files to concatenate for {output.name}")
     with manifest.open("w", encoding="utf-8") as listing:
         for path in paths:
             quoted = os.path.abspath(path).replace("'", "'\\''")
             listing.write(f"file '{quoted}'\n")
 
-    subprocess.run([
+    _run_media_cmd([
         "ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", str(manifest),
         "-c", "copy", str(output),
-    ], check=True, capture_output=True)
+    ])
     return output
 
 
@@ -71,6 +94,11 @@ def run(
     output_dir: str | None = None,
 ) -> str:
     """Composite final video with voiceover, music, and subtitles. Returns output path."""
+    if not video_results:
+        raise ValueError("Editor received no video clips")
+    if not voice_results:
+        raise ValueError("Editor received no voiceover clips")
+
     directory = Path(prepare_output(output_dir))
     if on_progress:
         on_progress("Starting video composition...", 0, 4)
@@ -103,17 +131,17 @@ def run(
     output_path = directory / "final.mp4"
     video_duration = get_media_duration(concat_video)
 
-    cmd = ["ffmpeg", "-y", "-i", str(concat_video.resolve()), "-i", str(concat_audio.resolve())]
+    cmd: list[str | Path] = ["ffmpeg", "-y", "-i", str(concat_video.resolve()), "-i", str(concat_audio.resolve())]
     audio_stream = "1:a"
     if bgm_path and os.path.exists(bgm_path):
         audio_stream = "[mixed]"
         cmd.extend([
-            "-i", os.path.abspath(bgm_path), "-filter_complex",
+            "-stream_loop", "-1", "-i", os.path.abspath(bgm_path), "-filter_complex",
             f"[2:a]atrim=0:{video_duration},asetpts=PTS-STARTPTS,volume=0.2[bgm];"
-            "[1:a]volume=1.0[narr];[narr][bgm]amix=inputs=2:duration=first[mixed]",
+            "[1:a]volume=1.0[narr];[narr][bgm]amix=inputs=2:duration=longest:dropout_transition=0:normalize=0[mixed]",
         ])
 
-    filters = subprocess.run(["ffmpeg", "-filters"], capture_output=True, text=True).stdout
+    filters = subprocess.run(["ffmpeg", "-filters"], capture_output=True, text=True, timeout=_FFPROBE_TIMEOUT).stdout
     if any(row.split()[1:2] == ["subtitles"] for row in filters.splitlines()):
         # Use the job directory as cwd so user paths never enter the filter language.
         style = "FontSize=24,PrimaryColour=&HFFFFFF,OutlineColour=&H000000,BorderStyle=3,Outline=2,Shadow=0,MarginV=30"
@@ -121,10 +149,11 @@ def run(
 
     cmd.extend([
         "-map", "0:v", "-map", audio_stream,
-        "-c:v", "libx264", "-preset", "fast", "-c:a", "aac", "-b:a", "192k",
+        "-c:v", "libx264", "-preset", "fast", "-pix_fmt", "yuv420p", "-movflags", "+faststart",
+        "-c:a", "aac", "-b:a", "192k",
         "-t", str(video_duration), str(output_path.resolve()),
     ])
-    subprocess.run(cmd, cwd=directory, check=True, capture_output=True)
+    _run_media_cmd(cmd, cwd=directory)
     if on_progress:
         on_progress("Final video ready!", 4, 4)
 

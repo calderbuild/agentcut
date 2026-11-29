@@ -74,7 +74,7 @@ class JobHttpTests(unittest.TestCase):
             with self.subTest(endpoint=endpoint):
                 status, _, body = self.request("GET", f"/api/{endpoint}/missing")
                 self.assertEqual((status, json.loads(body)), (404, {"detail": "Job not found"}))
-        for invalid in ({"prompt": ""}, {"prompt": "x" * 1001}, {"duration": 17},
+        for invalid in ({"prompt": ""}, {"prompt": "   \t\n  "}, {"prompt": "x" * 1001}, {"duration": 17},
                         {"duration": 31}, {"num_shots": 0}, {"num_shots": 6}):
             with self.subTest(invalid=list(invalid)):
                 status, _, _ = self.request("POST", "/api/create", {"prompt": "offline", **invalid})
@@ -249,3 +249,48 @@ class JobHttpTests(unittest.TestCase):
                     "ffprobe", "-v", "error", "-show_entries", "stream=codec_name", "-of", "json", "pipe:0",
                 ], input=video))["streams"]
                 self.assertEqual([stream["codec_name"] for stream in streams], ["h264", "aac"])
+
+    def test_missing_artifact_returns_404_instead_of_500(self):
+        def render(*args, output_dir, on_event):
+            output = Path(output_dir, "final.mp4")
+            output.write_bytes(b"temporary")
+            return {"output_path": str(output)}
+
+        with patch.object(main, "run_pipeline", side_effect=render):
+            status, _, body = self.request("POST", "/api/create", {"prompt": "missing artifact"})
+            self.assertEqual(status, 200)
+            job_id = json.loads(body)["job_id"]
+            self.request("GET", f"/api/stream/{job_id}")
+            Path(self.root, f"job_{job_id}", "final.mp4").unlink()
+            status, _, body = self.request("GET", f"/api/download/{job_id}")
+            self.assertEqual((status, json.loads(body)), (404, {"detail": "Video file not found"}))
+
+    def test_capacity_limit_returns_429_and_recovers_after_completion(self):
+        started = threading.Event()
+        release = threading.Event()
+
+        def render(*args, output_dir, on_event):
+            started.set()
+            release.wait(5)
+            output = Path(output_dir, "final.mp4")
+            output.write_bytes(b"done")
+            return {"output_path": str(output)}
+
+        with (
+            patch.object(main, "jobs", main.JobRegistry(self.root, max_concurrent_jobs=1)),
+            patch.object(main, "run_pipeline", side_effect=render),
+        ):
+            status, _, body = self.request("POST", "/api/create", {"prompt": "job one"})
+            self.assertEqual(status, 200)
+            job_id = json.loads(body)["job_id"]
+            try:
+                self.assertTrue(started.wait(5))
+                status, _, body = self.request("POST", "/api/create", {"prompt": "job two"})
+                self.assertEqual(status, 429)
+                self.assertIn("Maximum concurrent jobs", json.loads(body)["detail"])
+            finally:
+                release.set()
+
+            self.request("GET", f"/api/stream/{job_id}")
+            status, _, _ = self.request("POST", "/api/create", {"prompt": "job three"})
+            self.assertEqual(status, 200)

@@ -224,3 +224,65 @@ class AgentProtocolTests(unittest.TestCase):
             self.assertEqual(live_check.main(), 1)
         self.assertIn("Video: FAIL", summary.getvalue())
         self.assertEqual(sorted(path.name for path in Path(self.out).iterdir()), ["test_tts.mp3"])
+
+    def test_non_object_json_triggers_retry_and_rejects_second_non_object(self):
+        valid = {"title": "Recovered", "style": "ink", "total_duration": 18, "shots": []}
+        self.replies.extend([chat("[1, 2, 3]"), chat(json.dumps(valid))])
+        self.assertEqual(director.run("theme"), valid)
+
+        self.replies.extend([chat('"plain string"'), chat("[]")])
+        with self.assertRaisesRegex(RuntimeError, "non-object JSON"):
+            director.run("theme")
+
+    def test_http_error_and_invalid_json_include_context(self):
+        self.replies.append(response(b"rate limited upstream", 429))
+        with self.assertRaisesRegex(requests.HTTPError, "HTTP 429: rate limited upstream"):
+            minimax.request_json("GET", "query/video_generation", operation="Poll")
+
+        self.replies.append(response(b"<html>bad gateway</html>", 200))
+        with self.assertRaisesRegex(RuntimeError, "returned invalid JSON"):
+            minimax.request_json("GET", "query/video_generation", operation="Poll")
+
+    def test_invalid_hex_audio_and_missing_download_url_leave_no_temp_files(self):
+        self.replies.append(response({"data": {"audio": "not-valid-hex!"}}))
+        with self.assertRaisesRegex(RuntimeError, "invalid hex audio"):
+            voice.run({"shots": [{"shot_number": 1, "narration": "hello"}]}, output_dir=self.out)
+
+        self.replies.extend([
+            response({"task_id": "T1"}),
+            response({"status": "Success", "file_id": "F1"}),
+            response({"file": {}}),
+        ])
+        with self.assertRaisesRegex(RuntimeError, "missing download_url"):
+            visual.run({"shots": [{"shot_number": 1, "video_prompt": "sky"}]}, output_dir=self.out)
+        self.assertEqual(list(Path(self.out).iterdir()), [])
+
+    def test_visual_progress_counts_completed_shots_out_of_order(self):
+        import threading
+        shot2_done = threading.Event()
+        progress_calls = []
+
+        def fake_single(shot, index, output_dir=None):
+            if index == 0:
+                shot2_done.wait(2)
+            else:
+                shot2_done.set()
+            return {"shot_number": shot["shot_number"], "video_path": f"shot_{index + 1}.mp4", "duration": 6}
+
+        shots = {"shots": [
+            {"shot_number": 1, "video_prompt": "first"},
+            {"shot_number": 2, "video_prompt": "second"},
+        ]}
+        with patch.object(visual, "generate_single_shot", side_effect=fake_single):
+            results = visual.run(shots, on_progress=lambda msg, cur, tot: progress_calls.append((cur, tot)))
+        self.assertEqual([r["shot_number"] for r in results], [1, 2])
+        self.assertEqual(progress_calls, [(1, 2), (2, 2)])
+
+    def test_voice_and_visual_reject_empty_shots_or_blank_narration(self):
+        with self.assertRaisesRegex(ValueError, "no shots"):
+            visual.run({"shots": []})
+        with self.assertRaisesRegex(ValueError, "no shots"):
+            voice.run({"shots": []})
+        with self.assertRaisesRegex(ValueError, "empty narration"):
+            voice.run({"shots": [{"shot_number": 1, "narration": "   "}]})
+        self.assertEqual(self.calls, [])

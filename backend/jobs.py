@@ -14,6 +14,10 @@ from backend.production import PipelineEvent
 logger = logging.getLogger("agentcut.jobs")
 
 
+class JobCapacityError(RuntimeError):
+    """Raised when the active job limit has been reached."""
+
+
 @dataclass
 class Job:
     """Status fields shared by the status endpoint, event stream and download."""
@@ -35,13 +39,48 @@ class Job:
 
 class JobRegistry:
     """Only the event loop mutates jobs. Pipeline threads post their events to it."""
-    def __init__(self, output_root: str):
+    def __init__(self, output_root: str, *, max_concurrent_jobs: int = 0):
         self._output_root = output_root
+        self._max_concurrent_jobs = max_concurrent_jobs
         self._jobs: dict[str, tuple[Job, str | None]] = {}
+        self._notifiers: dict[str, asyncio.Event] = {}
         self._workers: set[asyncio.Task] = set()
         self._downloads: Counter[str] = Counter()
 
+    @property
+    def active_count(self) -> int:
+        return sum(1 for job, _ in self._jobs.values() if not job.finished)
+
+    def _notify(self, job_id: str) -> None:
+        event = self._notifiers.pop(job_id, None)
+        if event is not None:
+            event.set()
+
+    def _record_event(self, job_id: str, job: Job, event: PipelineEvent) -> None:
+        job._record(event)
+        self._notify(job_id)
+
+    async def wait_for_update(self, job_id: str, timeout: float = 15.0) -> bool:
+        """Wait until the job records an event or finishes. Returns False on timeout."""
+        entry = self._jobs.get(job_id)
+        if entry is None or entry[0].finished:
+            return True
+        notifier = self._notifiers.get(job_id)
+        if notifier is None:
+            notifier = asyncio.Event()
+            self._notifiers[job_id] = notifier
+        try:
+            await asyncio.wait_for(notifier.wait(), timeout=timeout)
+            return True
+        except asyncio.TimeoutError:
+            return False
+
     def submit(self, produce) -> str:
+        if self._max_concurrent_jobs > 0 and self.active_count >= self._max_concurrent_jobs:
+            raise JobCapacityError(
+                f"Maximum concurrent jobs ({self._max_concurrent_jobs}) reached; please try again later"
+            )
+
         while True:
             job_id = uuid.uuid4().hex[:8]
             if job_id in self._jobs:
@@ -69,7 +108,7 @@ class JobRegistry:
         logger.info("Job %s: pipeline started", job_id)
 
         def post_event(event):
-            loop.call_soon_threadsafe(job._record, event)
+            loop.call_soon_threadsafe(self._record_event, job_id, job, event)
 
         try:
             result = await asyncio.to_thread(produce, output_dir=directory, on_event=post_event)
@@ -82,6 +121,8 @@ class JobRegistry:
             job.error = str(exc)
             job.status = "failed"
             logger.exception("Job %s: failed after %.1fs: %s", job_id, time.monotonic() - started, exc)
+        finally:
+            self._notify(job_id)
 
     def get(self, job_id: str) -> Job | None:
         entry = self._jobs.get(job_id)
@@ -110,7 +151,9 @@ class JobRegistry:
                 logger.exception("Job %s: could not remove expired output", job_id)
                 continue
             del self._jobs[job_id]
+            self._notify(job_id)
             logger.info("Job %s: expired", job_id)
 
     async def wait_for_workers(self):
-        await asyncio.gather(*self._workers)
+        if self._workers:
+            await asyncio.gather(*self._workers, return_exceptions=True)

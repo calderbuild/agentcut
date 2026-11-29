@@ -1,5 +1,16 @@
 const API_BASE = '/api';
 
+async function checkHealth() {
+  try {
+    const resp = await fetch(`${API_BASE}/health`);
+    if (!resp.ok) return false;
+    const data = await resp.json().catch(() => null);
+    return Boolean(data && data.status === 'ok');
+  } catch {
+    return false;
+  }
+}
+
 async function createJob(request) {
   const resp = await fetch(`${API_BASE}/create`, {
     method: 'POST',
@@ -17,29 +28,66 @@ async function createJob(request) {
 function watchJob(jobId, onEvent) {
   const eventSource = new EventSource(`${API_BASE}/stream/${jobId}`);
   let received = 0;
+  let stopped = false;
+  let pollTimer = null;
+
+  function clearPollTimer() {
+    if (pollTimer !== null && typeof clearTimeout === 'function') {
+      clearTimeout(pollTimer);
+    }
+    pollTimer = null;
+  }
+
+  function stop() {
+    if (stopped) return;
+    stopped = true;
+    clearPollTimer();
+    eventSource.close();
+  }
+
+  function schedulePoll(delayMs) {
+    if (stopped) return;
+    clearPollTimer();
+    pollTimer = setTimeout(() => {
+      pollTimer = null;
+      return pollStatus();
+    }, delayMs);
+  }
 
   function receive(event) {
+    if (stopped) return;
+    if (event.stage === 'done') {
+      stop();
+    } else {
+      received++;
+    }
     onEvent(event);
-    if (event.stage !== 'done') received++;
   }
 
   async function pollStatus() {
+    if (stopped) return;
     let snapshot;
     try {
       const response = await fetch(`${API_BASE}/status/${jobId}`);
+      if (stopped) return;
       if (response.status === 404) {
         receive({stage: 'done', message: 'Job not found', progress: 0, data: {status: 'failed'}});
         return;
       }
       if (!response.ok) throw new Error(response.statusText);
       snapshot = await response.json();
+      if (stopped) return;
     } catch {
-      setTimeout(pollStatus, 3000);
+      schedulePoll(3000);
       return;
     }
 
     // Status contains the whole event history, including the SSE prefix.
-    for (const event of snapshot.events.slice(received)) receive(event);
+    const events = Array.isArray(snapshot.events) ? snapshot.events : [];
+    for (const event of events.slice(received)) {
+      if (stopped) return;
+      receive(event);
+    }
     if (snapshot.status === 'completed' || snapshot.status === 'failed') {
       receive({
         stage: 'done',
@@ -48,17 +96,25 @@ function watchJob(jobId, onEvent) {
         data: {status: snapshot.status, output_path: snapshot.output_path},
       });
     } else {
-      setTimeout(pollStatus, 2000);
+      schedulePoll(2000);
     }
   }
 
   eventSource.onmessage = ({data}) => {
-    const event = JSON.parse(data);
-    if (event.stage === 'done') eventSource.close();
+    if (stopped) return;
+    let event;
+    try {
+      event = JSON.parse(data);
+    } catch {
+      return;
+    }
     receive(event);
   };
   eventSource.onerror = () => {
+    if (stopped) return;
     eventSource.close();
-    setTimeout(pollStatus, 2000);
+    schedulePoll(2000);
   };
+
+  return stop;
 }

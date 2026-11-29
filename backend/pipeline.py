@@ -1,9 +1,9 @@
 """Agent orchestration pipeline: Director -> Script -> Visual+Voice+Music -> Editor."""
 import logging
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import FIRST_EXCEPTION, Future, ThreadPoolExecutor, wait
 from contextlib import contextmanager
-from typing import Callable
+from typing import Any, Callable
 
 from backend.agents import director, script, visual, voice, music, editor
 from backend.artifacts import OUTPUT_DIR, job_directory, prepare_output
@@ -59,7 +59,8 @@ def run_pipeline(
 
     def progress_callback(stage, start, span):
         def report(message, current, total):
-            emit(stage, message, start + current / total * span)
+            ratio = 1.0 if total <= 0 else current / total
+            emit(stage, message, start + ratio * span)
         return report
 
     stages: dict[str, object] = {}
@@ -70,7 +71,10 @@ def run_pipeline(
     with required_stage("director", "Director failed", 0.05):
         outline = director.run(user_prompt, duration, num_shots)
         title = outline["title"]
-        shot_count = len(outline["shots"])
+        outline_shots = outline["shots"]
+        if not isinstance(outline_shots, list) or not outline_shots:
+            raise ValueError("Director returned no shots")
+        shot_count = len(outline_shots)
     logger.info("Director completed in %.1fs", time.time() - t0)
     stages["director"] = outline
     emit("director", f"Outline ready: {title} ({shot_count} shots)", 0.15,
@@ -81,9 +85,12 @@ def run_pipeline(
     t0 = time.time()
     with required_stage("script", "Script failed", 0.20):
         production_script = script.run(outline)
+        script_shots = production_script["shots"]
+        if not isinstance(script_shots, list) or not script_shots:
+            raise ValueError("Script returned no shots")
         script_preview = [
             {"shot": s["shot_number"], "subtitle": s.get("subtitle", ""), "narration": s.get("narration", "")[:50]}
-            for s in production_script.get("shots", [])
+            for s in script_shots
         ]
     logger.info("Script completed in %.1fs", time.time() - t0)
     stages["script"] = production_script
@@ -124,6 +131,19 @@ def run_pipeline(
         )
         voice_future = executor.submit(run_voice)
         music_future = executor.submit(run_music)
+
+        required_futures: list[Future[Any]] = [visual_future, voice_future]
+        done, pending = wait(required_futures, return_when=FIRST_EXCEPTION)
+        failed_first = next((future for future in done if future.exception() is not None), None)
+        if failed_first is not None:
+            for future in (*pending, music_future):
+                future.cancel()
+            if failed_first is voice_future:
+                with required_stage("voice", "Voice generation failed", 0.70):
+                    voice_future.result()
+            else:
+                with required_stage("visual", "Visual generation failed", 0.60):
+                    visual_future.result()
 
         with required_stage("visual", "Visual generation failed", 0.60):
             video_results = visual_future.result()

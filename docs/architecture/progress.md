@@ -20,12 +20,16 @@
 | 模型返回合法 JSON 但缺字段时，错误可能丢失阶段归属 | 在生产阶段内读取既有字段，保留原因链；见 `tests/test_pipeline.py` |
 | 进程重启后短 ID 碰撞会覆盖旧目录 | HTTP 测试保留旧文件并验证新任务可下载；失败预留不能删除后来出现的同名目录 |
 | 越界导入可以藏在子包路径中，HTTP 入口也可能跳过编排 | 变异注入 Requests 子包、FastAPI、HTTP 直引 Agent、循环依赖及错误卡片 ID，门禁逐项验红 |
+| BGM 混音用 `amix duration=first` 导致旁白结束时配乐被截断，且缺 `yuv420p`/`faststart` 和 stderr 上下文 | 改为 `-stream_loop -1` + `amix duration=longest:normalize=0`，补充后段音频能量与编码像素格式测试；见 `tests/test_editor.py` |
+| 并行镜头乱序完成时 Visual 进度按镜头编号跳满，且并发线程共享同一 `requests.Session` | Visual 进度改为已完成数，传输改为线程隔离 `get_api_session()` 与原子写盘，非对象 JSON 触发重试；见 `tests/test_minimax.py`、`tests/test_pipeline.py` |
+| SSE 每秒轮询死睡、空白 prompt 绕过 422、缺失产物文件下载 500、无并发上限开关 | 改为事件驱动 SSE + 15s 心跳与断连检查、裁剪校验空白 prompt、缺失文件返回 404、提供可选并发上限 429；见 `tests/test_jobs_http.py`、`tests/test_jobs_lifecycle.py` |
+| 前端移动端 6 列挤爆、旧 `watchJob` 无法取消会串台、Gallery 404 死链、估价 USD/CNY 打架、假在线灯 | 改为 2/3/6 列自适应、`watchJob` 返回取消句柄并终止旧轮询、Gallery 转为一键载入提示词卡片、统一 USD 动态估价与真实 `/api/health` 探测；见 `tests/frontend.test.cjs` |
 
-本地验收经过真实环回 HTTP、完整流水线、真实 FFmpeg 和下载字节的 ffprobe 回读。单 Agent 协议测试使用内存 HTTP 传输；浏览器同时有 Node 回归和一次原生 Chrome 离线交互验证。远端 CI 和真实付费 MiniMax 尚未运行。CI 定义使用 requirements.txt 指定版本，本地可用依赖与这些版本不同。
+本地验收经过真实环回 HTTP、完整流水线、真实 FFmpeg 和下载字节的 ffprobe 回读。单 Agent 协议测试使用内存 HTTP 传输；浏览器同时有 Node 回归和本地真实页面桌面+移动端实测验收。远端 CI 和真实付费 MiniMax 尚未运行。CI 定义使用 requirements.txt 指定版本，本地可用依赖与这些版本不同。
 
 ## 需要产品或部署决策的事项
 
 - API 接受 18 至 30 秒和 1 至 5 镜头的组合，Visual 将每条请求上限设为 6 秒，Editor 使用素材实测时长。需确认目标时长是硬指标还是创作提示，以及是否改变费用或镜头数。
 - 元数据保存在单进程内存，重启后无法按旧 ID 下载仍在磁盘的文件。多 worker、重启恢复、遗留文件保留期需要共同决定。
-- 当前部署允许匿名创建任务且开启跨域访问。账户、访问范围、配额或计费属于产品决策。
-- 首页案例的两个视频地址是占位资源。替换需确认案例授权及素材。美元文档估算与界面人民币估算也需定价口径。
+- 当前部署默认允许匿名创建任务且开启跨域访问，已补齐 `AGENTCUT_CORS_ORIGINS` 与 `AGENTCUT_MAX_CONCURRENT_JOBS` 环境变量开关；账户鉴权、配额或计费属于产品决策。
+- 首页已移除原 404 占位视频死链并改为一键示例提示词，费用口径已统一为 USD（与 README 一致）；若后续展示真实案例视频，需确认案例授权与托管方式。

@@ -115,3 +115,29 @@ class JobLifecycleTests(unittest.IsolatedAsyncioTestCase):
                 release.set()
             await asyncio.wait_for(shutdown, 5)
             self.assertEqual(job.status, "completed")
+
+    async def test_event_driven_stream_wakes_immediately_on_new_events(self):
+        jobs = self.jobs
+        proceed = threading.Event()
+
+        def produce(*, output_dir, on_event):
+            proceed.wait(5)
+            on_event(PipelineEvent("director", "outline", 0.15))
+            return {"output_path": "final.mp4"}
+
+        with patch.object(main, "jobs", jobs):
+            job_id = jobs.submit(produce)
+            stream = await main.stream_events(job_id)
+
+            async def collect():
+                return [json.loads(frame.removeprefix("data: "))
+                        async for frame in stream.body_iterator if frame.startswith("data: ")]
+
+            reader = asyncio.create_task(collect())
+            await asyncio.sleep(0.02)
+            started = asyncio.get_running_loop().time()
+            proceed.set()
+            frames = await asyncio.wait_for(reader, 0.5)
+            elapsed = asyncio.get_running_loop().time() - started
+            self.assertLess(elapsed, 0.4)
+            self.assertEqual([f["stage"] for f in frames], ["director", "done"])
