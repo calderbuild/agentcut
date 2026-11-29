@@ -64,23 +64,24 @@ def run_pipeline(
     t0 = time.time()
     with required_stage("director", "Director failed", 0.05):
         outline = director.run(user_prompt, duration, num_shots)
+        title = outline["title"]
+        shot_count = len(outline["shots"])
     logger.info("Director completed in %.1fs", time.time() - t0)
     stages["director"] = outline
-    emit("director", f"Outline ready: {outline['title']} ({len(outline['shots'])} shots)", 0.15,
-         {"title": outline["title"], "shots": len(outline["shots"])})
+    emit("director", f"Outline ready: {title} ({shot_count} shots)", 0.15,
+         {"title": title, "shots": shot_count})
 
     # Stage 2: Script Agent
     emit("script", "Scriptwriter is crafting detailed production specs...", 0.20)
     t0 = time.time()
     with required_stage("script", "Script failed", 0.20):
         production_script = script.run(outline)
+        script_preview = [
+            {"shot": s["shot_number"], "subtitle": s.get("subtitle", ""), "narration": s.get("narration", "")[:50]}
+            for s in production_script.get("shots", [])
+        ]
     logger.info("Script completed in %.1fs", time.time() - t0)
     stages["script"] = production_script
-    # Send script preview data to frontend
-    script_preview = [
-        {"shot": s["shot_number"], "subtitle": s.get("subtitle", ""), "narration": s.get("narration", "")[:50]}
-        for s in production_script.get("shots", [])
-    ]
     emit("script", "Production script finalized", 0.30, {"script_preview": script_preview})
 
     # Stage 3: Visual + Voice + Music (truly parallel)
@@ -101,12 +102,13 @@ def run_pipeline(
         try:
             mood = outline["shots"][0].get("mood", "inspiring")
             path = music.run(outline["style"], mood, outline["total_duration"], output_dir=job_output_dir)
-            emit("music", "Background music composed", 0.78)
-            return path
         except Exception as e:
             logger.warning("Music agent failed: %s", e, exc_info=True)
             emit("music", f"Music generation skipped: {e}", 0.78, {"level": "warning", "skipped": True})
             return None
+
+        emit("music", "Background music composed", 0.78)
+        return path
 
     # Run Visual, Voice, and Music concurrently
     t0 = time.time()
@@ -120,19 +122,19 @@ def run_pipeline(
 
         with required_stage("visual", "Visual generation failed", 0.60):
             video_results = visual_future.result()
+            stages["visual"] = [
+                {"shot": r["shot_number"], "path": r["video_path"]} for r in video_results
+            ]
 
         with required_stage("voice", "Voice generation failed", 0.70):
             voice_results = voice_future.result()
+            stages["voice"] = [
+                {"shot": r["shot_number"], "path": r["audio_path"]} for r in voice_results
+            ]
 
         bgm_path = music_future.result()
     logger.info("Parallel stage (visual+voice+music) completed in %.1fs", time.time() - t0)
 
-    stages["visual"] = [
-        {"shot": r["shot_number"], "path": r["video_path"]} for r in video_results
-    ]
-    stages["voice"] = [
-        {"shot": r["shot_number"], "path": r["audio_path"]} for r in voice_results
-    ]
     if bgm_path:
         stages["music"] = {"path": bgm_path}
 

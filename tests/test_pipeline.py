@@ -87,3 +87,40 @@ class PipelineContract(unittest.TestCase):
                 self.assertEqual([e.stage for e in errors], [stage])
                 self.assertNotIn("complete", [e.stage for e in self.events])
                 agent.side_effect = None
+
+    def test_malformed_stage_results_report_the_producing_stage(self):
+        cases = (
+            ("director", {"shots": []}, "title"),
+            ("director", {"title": "Title"}, "shots"),
+            ("script", {"shots": [{"subtitle": "Text"}]}, "shot_number"),
+            ("visual", [{"shot_number": 1}], "video_path"),
+            ("voice", [{"shot_number": 1}], "audio_path"),
+        )
+        for stage, value, field in cases:
+            with self.subTest(stage=stage, field=field):
+                self.events.clear()
+                with patch.object(getattr(pipeline, stage), "run", return_value=value):
+                    with self.assertRaisesRegex(RuntimeError, f"{stage.capitalize()} agent failed") as failure:
+                        self.render()
+                self.assertIsInstance(failure.exception.__cause__, KeyError)
+                self.assertEqual(failure.exception.__cause__.args, (field,))
+                failures = [e.stage for e in self.events if e.data.get("level") == "error"]
+                self.assertEqual(failures, [stage])
+                self.agents["editor"].assert_not_called()
+
+    def test_observer_failure_delivering_a_stage_result_propagates(self):
+        for stage, message in (("director", "Outline ready"), ("script", "Production script finalized"),
+                               ("music", "Background music composed")):
+            with self.subTest(stage=stage):
+                events = []
+                error = ValueError("observer unavailable")
+
+                def observe(event):
+                    events.append(event)
+                    if event.stage == stage and event.message.startswith(message):
+                        raise error
+
+                with self.assertRaises(ValueError) as caught:
+                    pipeline.run_pipeline("theme", on_event=observe)
+                self.assertIs(caught.exception, error)
+                self.assertFalse(any(e.data.get("level") in ("error", "warning") for e in events))
