@@ -1,6 +1,6 @@
 """Script Agent: refines the Director's outline into production-ready prompts."""
 import json
-from backend.minimax import chat_content
+from backend.minimax import chat_json
 from backend.production import Outline, ProductionScript
 
 
@@ -37,9 +37,8 @@ def _strip_markdown_fences(text: str) -> str:
     return text
 
 
-def _call_llm(messages: list, max_tokens: int = 3000) -> str:
-    """Call MiniMax LLM and return the content string."""
-    return chat_content(messages, max_tokens)
+def _call_llm(messages: list, max_tokens: int = 3000) -> ProductionScript:
+    return chat_json(messages, max_tokens, _strip_markdown_fences)
 
 
 def run(outline: Outline) -> ProductionScript:
@@ -57,15 +56,7 @@ def run(outline: Outline) -> ProductionScript:
         {"role": "user", "content": user_message},
     ]
 
-    content = _call_llm(messages)
-    try:
-        result = json.loads(_strip_markdown_fences(content))
-    except json.JSONDecodeError:
-        # Retry once with explicit JSON instruction
-        messages.append({"role": "assistant", "content": content})
-        messages.append({"role": "user", "content": "Your response was not valid JSON. Please return ONLY valid JSON with no markdown or extra text."})
-        content = _call_llm(messages)
-        result = json.loads(_strip_markdown_fences(content))
+    result = _call_llm(messages)
 
     # Carry over metadata from outline
     result["title"] = outline["title"]

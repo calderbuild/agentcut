@@ -1,6 +1,5 @@
 """Director Agent: understands user intent and creates a shot-by-shot outline."""
-import json
-from backend.minimax import chat_content
+from backend.minimax import chat_json
 from backend.production import DEFAULT_DURATION, DEFAULT_NUM_SHOTS, Outline
 
 
@@ -46,9 +45,8 @@ def _strip_markdown_fences(text: str) -> str:
     return text
 
 
-def _call_llm(messages: list, max_tokens: int = 2000) -> str:
-    """Call MiniMax LLM and return the content string."""
-    return chat_content(messages, max_tokens)
+def _call_llm(messages: list, max_tokens: int = 2000) -> Outline:
+    return chat_json(messages, max_tokens, _strip_markdown_fences)
 
 
 def run(user_prompt: str, duration: int = DEFAULT_DURATION, num_shots: int = DEFAULT_NUM_SHOTS) -> Outline:
@@ -64,12 +62,4 @@ def run(user_prompt: str, duration: int = DEFAULT_DURATION, num_shots: int = DEF
         {"role": "user", "content": user_message},
     ]
 
-    content = _call_llm(messages)
-    try:
-        return json.loads(_strip_markdown_fences(content))
-    except json.JSONDecodeError:
-        # Retry once with explicit JSON instruction
-        messages.append({"role": "assistant", "content": content})
-        messages.append({"role": "user", "content": "Your response was not valid JSON. Please return ONLY valid JSON with no markdown or extra text."})
-        content = _call_llm(messages)
-        return json.loads(_strip_markdown_fences(content))
+    return _call_llm(messages)

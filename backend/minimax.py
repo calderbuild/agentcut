@@ -1,5 +1,7 @@
 """MiniMax JSON responses, chat completions and hex-encoded audio."""
+import json
 from pathlib import Path
+from typing import Callable
 
 import requests
 
@@ -21,7 +23,7 @@ def request_json(method: str, endpoint: str, *, operation: str = "API",
     return data
 
 
-def chat_content(messages: list, max_tokens: int) -> str:
+def _chat_content(messages: list, max_tokens: int) -> str:
     data = request_json("POST", "text/chatcompletion_v2", json={
         "model": "MiniMax-M1",
         "messages": messages,
@@ -34,6 +36,18 @@ def chat_content(messages: list, max_tokens: int) -> str:
         if content:
             return content
     raise RuntimeError("MiniMax API returned empty response")
+
+
+def chat_json(messages: list, max_tokens: int, strip_fences: Callable[[str], str]):
+    content = _chat_content(messages, max_tokens)
+    try:
+        return json.loads(strip_fences(content))
+    except json.JSONDecodeError:
+        retry = [
+            *messages, {"role": "assistant", "content": content},
+            {"role": "user", "content": "Your response was not valid JSON. Please return ONLY valid JSON with no markdown or extra text."},
+        ]
+        return json.loads(strip_fences(_chat_content(retry, max_tokens)))
 
 
 def write_audio(endpoint: str, payload: dict, path: str, operation: str) -> str:
