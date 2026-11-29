@@ -1,0 +1,114 @@
+"""Exercise the production agents with an in-memory HTTP transport."""
+import json
+from contextlib import ExitStack
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+from urllib.parse import urlsplit
+
+import requests
+
+from backend.agents import director, music, script, visual, voice
+
+
+def response(body, status=200):
+    result = requests.Response()
+    result.status_code = status
+    result._content = body if isinstance(body, bytes) else json.dumps(body).encode()
+    return result
+
+
+def chat(text):
+    return response({"choices": [{"message": {"content": text}}]})
+
+
+class AgentProtocolTests(unittest.TestCase):
+    def setUp(self):
+        self.calls = []
+        self.replies = []
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        self.out = stack.enter_context(tempfile.TemporaryDirectory())
+
+        def send(session, request, **kwargs):
+            self.calls.append((request, kwargs))
+            if not self.replies:
+                raise AssertionError(f"Unexpected {request.method} {urlsplit(request.url).path}")
+            reply = self.replies.pop(0)
+            reply.url = request.url
+            return reply
+
+        stack.enter_context(patch.object(requests.Session, "send", send))
+        stack.enter_context(patch("time.sleep"))
+
+    def test_both_writers_retry_invalid_json_with_original_context(self):
+        outline = {"title": "Title", "style": "Style", "total_duration": 18, "shots": []}
+        for writer, arg, tokens in ((director, "Theme", 2000), (script, outline, 3000)):
+            with self.subTest(writer=writer.__name__):
+                self.replies.extend([chat("broken"), chat('```json\n' + json.dumps(outline) + '\n```')])
+                self.assertEqual(writer.run(arg), outline)
+                first, retry = [json.loads(req.body) for req, _ in self.calls[-2:]]
+                self.assertEqual(first["model"], "MiniMax-M1")
+                self.assertEqual(first["temperature"], 0.7)
+                self.assertEqual(first["max_tokens"], tokens)
+                self.assertEqual(retry["messages"][:-2], first["messages"])
+                self.assertEqual(retry["messages"][-2], {"role": "assistant", "content": "broken"})
+
+    def test_both_writers_stop_after_one_json_retry(self):
+        outline = {"title": "Title", "style": "Style", "total_duration": 18, "shots": []}
+        for writer, arg in ((director, "Theme"), (script, outline)):
+            with self.subTest(writer=writer.__name__):
+                self.replies.extend([chat("broken"), chat("still broken")])
+                with self.assertRaises(json.JSONDecodeError):
+                    writer.run(arg)
+                self.assertEqual(self.replies, [])
+
+    def test_agents_report_business_failure_before_reading_payload(self):
+        failed = {"base_resp": {"status_msg": "quota exceeded", "status_code": 1008}}
+        shots = {"shots": [{"shot_number": 3, "narration": "hello", "video_prompt": "frame"}]}
+        operations = [
+            ("API", lambda: director.run("theme")),
+            ("TTS", lambda: voice.run(shots, output_dir=self.out)),
+            ("Music", lambda: music.run("style", "mood", 18, output_dir=self.out)),
+            ("API", lambda: visual.run(shots, output_dir=self.out)),
+        ]
+        for label, operation in operations:
+            with self.subTest(label=label):
+                self.replies.append(response(failed))
+                with self.assertRaisesRegex(RuntimeError, f"MiniMax {label} error: quota exceeded \\(code 1008\\)"):
+                    operation()
+        self.assertEqual(list(Path(self.out).iterdir()), [])
+
+    def test_hex_audio_and_distinct_voice_music_payloads(self):
+        shots = {"shots": [{"shot_number": 9, "mood": "warm", "narration": "hello"}]}
+        self.replies.extend([response({"data": {"audio": "ff00"}}), response({"data": {"audio": "ab12"}})])
+        voice_path = Path(self.out, "voice_1.mp3")
+        self.assertEqual(voice.run(shots, output_dir=self.out), [{"shot_number": 9, "audio_path": str(voice_path)}])
+        music_path = Path(music.run("style", "calm", 18, output_dir=self.out))
+        self.assertEqual(voice_path.read_bytes(), bytes.fromhex("ff00"))
+        self.assertEqual(music_path.name, "bgm.mp3")
+        self.assertEqual(music_path.read_bytes(), bytes.fromhex("ab12"))
+        speech, bgm = [json.loads(req.body) for req, _ in self.calls]
+        self.assertEqual((speech["model"], speech["voice_setting"]["emotion"]), ("speech-2.6-hd", "happy"))
+        self.assertEqual((bgm["model"], bgm["audio_setting"]["sample_rate"]), ("music-2.0", 44100))
+
+    def test_async_video_protocol_and_artifact(self):
+        self.replies.extend([
+            response({"task_id": "T1"}), response({"status": "Processing"}),
+            response({"status": "Success", "file_id": "F1"}),
+            response({"file": {"download_url": "https://media.invalid/clip"}}),
+            response(b"video"),
+        ])
+        shots = {"shots": [{"shot_number": 8, "video_prompt": "frame", "duration": 10}]}
+        path = Path(self.out, "shot_1.mp4")
+        self.assertEqual(visual.run(shots, output_dir=self.out), [{
+            "shot_number": 8, "duration": 10, "video_path": str(path),
+        }])
+        self.assertEqual(path.read_bytes(), b"video")
+        self.assertEqual([req.path_url for req, _ in self.calls], [
+            "/v1/video_generation", "/v1/query/video_generation?task_id=T1",
+            "/v1/query/video_generation?task_id=T1", "/v1/files/retrieve?file_id=F1", "/clip",
+        ])
+        self.assertEqual(json.loads(self.calls[0][0].body)["duration"], 6)
+        self.assertNotIn("Authorization", self.calls[-1][0].headers)
