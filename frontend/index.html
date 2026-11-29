@@ -750,7 +750,6 @@
 
   <script>
     const API_BASE = '/api';
-    let currentJobId = null;
     let elapsedInterval = null;
     let productionStartTime = null;
     let activeStage = null;
@@ -860,7 +859,6 @@
           throw new Error(msg);
         }
         const data = await resp.json();
-        currentJobId = data.job_id;
         pollEvents(data.job_id);
       } catch (err) {
         addLog('error', `Failed to start: ${err.message}`);
@@ -871,43 +869,61 @@
 
     function pollEvents(jobId) {
       const eventSource = new EventSource(`${API_BASE}/stream/${jobId}`);
+      let received = 0;
 
-      eventSource.onmessage = (event) => {
-        const data = JSON.parse(event.data);
-        handleEvent(data);
-
-        if (data.stage === 'done') {
-          eventSource.close();
-          if (data.data.status === 'completed') {
-            showOutput(jobId);
-          } else {
-            showError(data.message);
-          }
-          finishProduction();
+      function receive(event) {
+        handleEvent(event);
+        if (event.stage !== 'done') {
+          received++;
+          return;
         }
-      };
+        if (event.data.status === 'completed') {
+          showOutput(jobId);
+        } else {
+          showError(event.message);
+        }
+        finishProduction();
+      }
 
+      async function pollStatus() {
+        let snapshot;
+        try {
+          const response = await fetch(`${API_BASE}/status/${jobId}`);
+          if (response.status === 404) {
+            showError('Job not found');
+            finishProduction();
+            return;
+          }
+          if (!response.ok) throw new Error(response.statusText);
+          snapshot = await response.json();
+        } catch {
+          setTimeout(pollStatus, 3000);
+          return;
+        }
+
+        // Status contains the whole event history, including the SSE prefix.
+        for (const event of snapshot.events.slice(received)) receive(event);
+        if (snapshot.status === 'completed' || snapshot.status === 'failed') {
+          receive({
+            stage: 'done',
+            message: snapshot.status === 'completed' ? 'Pipeline finished' : `Failed: ${snapshot.error}`,
+            progress: snapshot.progress,
+            data: {status: snapshot.status, output_path: snapshot.output_path},
+          });
+        } else {
+          setTimeout(pollStatus, 2000);
+        }
+      }
+
+      eventSource.onmessage = ({data}) => {
+        const event = JSON.parse(data);
+        if (event.stage === 'done') eventSource.close();
+        receive(event);
+      };
       eventSource.onerror = () => {
         eventSource.close();
-        setTimeout(() => pollStatus(jobId), 2000);
+        setTimeout(pollStatus, 2000);
       };
-    }
-
-    async function pollStatus(jobId) {
-      try {
-        const resp = await fetch(`${API_BASE}/status/${jobId}`);
-        const data = await resp.json();
-
-        if (data.status === 'completed') {
-          showOutput(jobId);
-          finishProduction();
-        } else if (data.status === 'failed') {
-          showError(`Failed: ${data.error}`);
-          finishProduction();
-        } else {
-          setTimeout(() => pollStatus(jobId), 2000);
-        }
-      } catch { setTimeout(() => pollStatus(jobId), 3000); }
     }
 
     function markStageCompleted(stageName) {
