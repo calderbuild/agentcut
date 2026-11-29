@@ -113,7 +113,7 @@ def run(
         ])
 
     filters = subprocess.run(["ffmpeg", "-filters"], capture_output=True, text=True).stdout
-    if " subtitles " in filters:
+    if any(row.split()[1:2] == ["subtitles"] for row in filters.splitlines()):
         # Use the job directory as cwd so user paths never enter the filter language.
         style = "FontSize=24,PrimaryColour=&HFFFFFF,OutlineColour=&H000000,BorderStyle=3,Outline=2,Shadow=0,MarginV=30"
         cmd.extend(["-vf", f"subtitles={Path(srt_path).name}:force_style='{style}'"])

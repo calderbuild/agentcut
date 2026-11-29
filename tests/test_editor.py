@@ -34,12 +34,14 @@ class EditorContract(unittest.TestCase):
                 ffmpeg("-f", "lavfi", "-i", f"sine=frequency={hz}:duration={duration}", dest)
 
             filters = subprocess.check_output(["ffmpeg", "-filters"], text=True, stderr=subprocess.DEVNULL)
-            libass = " subtitles " in filters
+            libass = any(row.split()[1:2] == ["subtitles"] for row in filters.splitlines())
             real_run = subprocess.run
 
             def without_subtitles(args, **kwargs):
                 if args == ["ffmpeg", "-filters"]:
-                    return subprocess.CompletedProcess(args, 0, stdout="")
+                    return subprocess.CompletedProcess(args, 0, stdout=" .. ass   V->V   Render ASS subtitles onto input video.")
+                if "-vf" in args:
+                    self.fail("Command requires the unavailable subtitles filter")
                 return real_run(args, **kwargs)
 
             for bgm in (False, True):
