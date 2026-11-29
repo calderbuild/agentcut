@@ -276,6 +276,10 @@
     #event-log::-webkit-scrollbar-track { background: transparent; }
     #event-log::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.1); border-radius: 4px; }
 
+    #create-btn .busy-label, #create-btn.producing .idle-label, #create-btn.producing svg { display: none; }
+    #create-btn.producing .busy-label { display: inline; }
+    .agent-card.skipped .stage-status { color: #fbbf24; }
+
     /* ---- Button hover glow ---- */
     .btn-primary {
       position: relative;
@@ -453,7 +457,7 @@
             <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M14.828 14.828a4 4 0 01-5.656 0M9 10h.01M15 10h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/>
             </svg>
-            Start Production
+            <span class="idle-label">Start Production</span><span class="busy-label">Producing...</span>
           </button>
         </div>
       </div>
@@ -748,27 +752,10 @@
     </div>
   </footer>
 
+  <script src="jobs.js"></script>
   <script>
-    const API_BASE = '/api';
     let elapsedInterval = null;
     let productionStartTime = null;
-    let activeStage = null;
-    let numShotsUsed = 3;
-
-    // Stage ordering for marking previous stages as completed
-    const stageOrder = ['director', 'script', 'visual', 'voice', 'music', 'editor'];
-    const stageMap = {
-      director: 'stage-director',
-      script: 'stage-script',
-      visual: 'stage-visual',
-      voice: 'stage-voice',
-      music: 'stage-music',
-      editor: 'stage-editor',
-    };
-
-    function setTemplate(text) {
-      document.getElementById('prompt-input').value = text;
-    }
 
     function setPreset(text, durationVal, music) {
       document.getElementById('prompt-input').value = text;
@@ -790,10 +777,7 @@
       productionStartTime = Date.now();
       const el = document.getElementById('elapsed-time');
       elapsedInterval = setInterval(() => {
-        const s = Math.floor((Date.now() - productionStartTime) / 1000);
-        const m = Math.floor(s / 60);
-        const sec = s % 60;
-        el.textContent = `${String(m).padStart(2,'0')}:${String(sec).padStart(2,'0')}`;
+        el.textContent = getElapsedFormatted();
       }, 1000);
     }
 
@@ -814,11 +798,10 @@
 
     async function startProduction() {
       const prompt = document.getElementById('prompt-input').value.trim();
-      if (!prompt) return;
+      if (!prompt || document.getElementById('create-btn').disabled) return;
 
       const durationVal = document.getElementById('duration-select').value;
       const [duration, shots] = durationVal.split('-').map(Number);
-      numShotsUsed = shots;
       const includeMusic = document.getElementById('music-toggle').checked;
 
       // Show pipeline, hide output and error
@@ -826,11 +809,10 @@
       document.getElementById('output-section').classList.add('hidden');
       document.getElementById('error-banner').classList.add('hidden');
       document.getElementById('script-preview').classList.add('hidden');
-      document.getElementById('event-log').innerHTML = '';
+      document.getElementById('event-log').replaceChildren();
       document.getElementById('create-btn').disabled = true;
-      document.getElementById('create-btn').textContent = 'Producing...';
+      document.getElementById('create-btn').classList.add('producing');
       setFormDisabled(true);
-      activeStage = null;
 
       // Reset agent cards
       document.querySelectorAll('.agent-card').forEach(c => {
@@ -848,18 +830,8 @@
       startElapsedTimer();
 
       try {
-        const resp = await fetch(`${API_BASE}/create`, {
-          method: 'POST',
-          headers: {'Content-Type': 'application/json'},
-          body: JSON.stringify({ prompt, duration, num_shots: shots, include_music: includeMusic }),
-        });
-        if (!resp.ok) {
-          const err = await resp.json().catch(() => ({ detail: resp.statusText }));
-          const msg = err.detail ? (Array.isArray(err.detail) ? err.detail.map(e => e.msg).join('; ') : err.detail) : 'Request failed';
-          throw new Error(msg);
-        }
-        const data = await resp.json();
-        pollEvents(data.job_id);
+        const jobId = await createJob({prompt, duration, num_shots: shots, include_music: includeMusic});
+        pollEvents(jobId, shots);
       } catch (err) {
         addLog('error', `Failed to start: ${err.message}`);
         showError(`Failed to start production: ${err.message}`);
@@ -867,155 +839,72 @@
       }
     }
 
-    function pollEvents(jobId) {
-      const eventSource = new EventSource(`${API_BASE}/stream/${jobId}`);
-      let received = 0;
-
-      function receive(event) {
-        handleEvent(event);
-        if (event.stage !== 'done') {
-          received++;
-          return;
+    function pollEvents(jobId, shots) {
+      let progress = 0;
+      watchJob(jobId, (event) => {
+        // Parallel workers report their own progress ranges and can finish out of order.
+        progress = Math.max(progress, event.progress);
+        handleEvent(event, progress);
+        if (event.stage === 'done') {
+          if (event.data.status === 'completed') showOutput(jobId, shots);
+          else showError(event.message);
+          finishProduction();
         }
-        if (event.data.status === 'completed') {
-          showOutput(jobId);
-        } else {
-          showError(event.message);
-        }
-        finishProduction();
-      }
-
-      async function pollStatus() {
-        let snapshot;
-        try {
-          const response = await fetch(`${API_BASE}/status/${jobId}`);
-          if (response.status === 404) {
-            showError('Job not found');
-            finishProduction();
-            return;
-          }
-          if (!response.ok) throw new Error(response.statusText);
-          snapshot = await response.json();
-        } catch {
-          setTimeout(pollStatus, 3000);
-          return;
-        }
-
-        // Status contains the whole event history, including the SSE prefix.
-        for (const event of snapshot.events.slice(received)) receive(event);
-        if (snapshot.status === 'completed' || snapshot.status === 'failed') {
-          receive({
-            stage: 'done',
-            message: snapshot.status === 'completed' ? 'Pipeline finished' : `Failed: ${snapshot.error}`,
-            progress: snapshot.progress,
-            data: {status: snapshot.status, output_path: snapshot.output_path},
-          });
-        } else {
-          setTimeout(pollStatus, 2000);
-        }
-      }
-
-      eventSource.onmessage = ({data}) => {
-        const event = JSON.parse(data);
-        if (event.stage === 'done') eventSource.close();
-        receive(event);
-      };
-      eventSource.onerror = () => {
-        eventSource.close();
-        setTimeout(pollStatus, 2000);
-      };
+      });
     }
 
-    function markStageCompleted(stageName) {
-      const cardId = stageMap[stageName];
-      if (!cardId) return;
-      const card = document.getElementById(cardId);
-      card.classList.remove('glow', 'opacity-30');
-      card.classList.add('completed');
+    function handleEvent({stage, message, data = {}}, progress) {
+      const percentage = `${Math.round(progress * 100)}%`;
+      document.getElementById('progress-bar').style.width = percentage;
+      document.getElementById('progress-pct').textContent = percentage;
+      document.getElementById('progress-label').textContent = message;
+
+      const card = document.getElementById(`stage-${stage}`);
+      // The editor starts after all media workers join. A peer's event is not a completion signal.
+      if (stage === 'editor' || stage === 'complete' || stage === 'done') {
+        for (const active of document.querySelectorAll('.agent-card.glow')) {
+          if (active === card) continue;
+          active.classList.remove('glow');
+          if (data.status !== 'failed') active.classList.add('completed');
+        }
+      }
+      if (card) {
+        let state = 'glow';
+        if (data.skipped) state = 'skipped';
+        else if (data.level === 'error') state = 'failed';
+        else if ((stage === 'director' && 'title' in data) || data.script_preview) state = 'completed';
+        card.classList.remove('opacity-30', 'glow');
+        card.classList.add(state);
+        const status = card.querySelector('.stage-status');
+        status.textContent = data.skipped ? 'Skipped' : message;
+        status.classList.remove('hidden');
+      }
+      if (stage === 'script' && data.script_preview) showScriptPreview(data.script_preview);
+      addLog(stage, message, card);
     }
 
-    function markStageSkipped(stageName) {
-      const cardId = stageMap[stageName];
-      if (!cardId) return;
-      const card = document.getElementById(cardId);
-      card.classList.remove('glow', 'opacity-30');
-      card.classList.add('skipped');
-      const status = card.querySelector('.stage-status');
-      status.textContent = 'Skipped';
-      status.classList.remove('hidden');
-      status.className = 'stage-status text-[11px] mt-2 text-amber-400 font-medium';
-    }
-
-    function handleEvent(data) {
-      // Update progress
-      const pct = Math.round(data.progress * 100);
-      document.getElementById('progress-bar').style.width = `${pct}%`;
-      document.getElementById('progress-pct').textContent = `${pct}%`;
-      document.getElementById('progress-label').textContent = data.message;
-
-      // Stage transition: when a new stage starts, mark previous as completed
-      const newStage = data.stage;
-      if (newStage && stageMap[newStage] && newStage !== activeStage) {
-        // Mark previous active stage as completed (unless it was skipped)
-        if (activeStage && stageMap[activeStage]) {
-          const prevCard = document.getElementById(stageMap[activeStage]);
-          if (!prevCard.classList.contains('skipped')) {
-            markStageCompleted(activeStage);
-          }
-        }
-        activeStage = newStage;
-      }
-
-      // Handle skipped stages (music)
-      if (data.data && data.data.skipped) {
-        markStageSkipped(data.stage);
-        addLog(data.stage, data.message);
-        return;
-      }
-
-      // Highlight active agent
-      const cardId = stageMap[data.stage];
-      if (cardId) {
-        const card = document.getElementById(cardId);
-        if (!card.classList.contains('completed') && !card.classList.contains('skipped')) {
-          card.classList.remove('opacity-30');
-          card.classList.add('glow');
-          const status = card.querySelector('.stage-status');
-          status.textContent = data.message;
-          status.classList.remove('hidden');
-        }
-      }
-
-      // Script preview
-      if (data.stage === 'script' && data.data && data.data.script_preview) {
-        showScriptPreview(data.data.script_preview);
-      }
-
-      // Mark complete stage
-      if (data.stage === 'complete') {
-        // Mark last active stage as completed
-        if (activeStage && stageMap[activeStage]) {
-          markStageCompleted(activeStage);
-        }
-      }
-
-      addLog(data.stage, data.message);
+    function textElement(tag, className, text) {
+      const element = document.createElement(tag);
+      element.className = className;
+      element.textContent = text;
+      return element;
     }
 
     function showScriptPreview(shots) {
-      const container = document.getElementById('script-preview');
+      document.getElementById('script-preview').classList.remove('hidden');
       const content = document.getElementById('script-preview-content');
-      container.classList.remove('hidden');
-
-      content.innerHTML = shots.map(s =>
-        `<div class="flex gap-3 items-start p-2 rounded-lg bg-white/[0.02]">
-          <span class="text-brand-400 font-bold text-xs shrink-0 mt-0.5">Shot ${s.shot}</span>
-          <div>
-            <div class="text-xs text-white/60">${s.subtitle}</div>
-            <div class="text-[11px] text-white/30 mt-0.5">${s.narration}...</div>
-          </div>
-        </div>`
-      ).join('');
+      content.replaceChildren();
+      for (const shot of shots) {
+        const row = document.createElement('div');
+        row.className = 'flex gap-3 items-start p-2 rounded-lg bg-white/[0.02]';
+        const copy = document.createElement('div');
+        copy.append(
+          textElement('div', 'text-xs text-white/60', shot.subtitle),
+          textElement('div', 'text-[11px] text-white/30 mt-0.5', `${shot.narration}...`),
+        );
+        row.append(textElement('span', 'text-brand-400 font-bold text-xs shrink-0 mt-0.5', `Shot ${shot.shot}`), copy);
+        content.append(row);
+      }
     }
 
     function toggleScriptPreview() {
@@ -1036,31 +925,23 @@
       startProduction();
     }
 
-    function addLog(stage, message) {
+    function addLog(stage, message, card) {
       const log = document.getElementById('event-log');
-      const stageColors = {
-        director: 'text-purple-400',
-        script: 'text-blue-400',
-        visual: 'text-green-400',
-        voice: 'text-yellow-400',
-        music: 'text-pink-400',
-        editor: 'text-orange-400',
-        complete: 'text-emerald-400',
-        error: 'text-red-400',
-        done: 'text-white/60',
-      };
-      const color = stageColors[stage] || 'text-white/40';
-      const time = new Date().toLocaleTimeString();
-
-      log.innerHTML += `<div class="slide-in log-entry flex gap-3">
-        <span class="text-white/15 shrink-0 text-xs tabular-nums">${time}</span>
-        <span class="${color} font-medium shrink-0 w-16 text-xs">${stage}</span>
-        <span class="text-white/50 text-xs">${message}</span>
-      </div>`;
+      const tone = {complete: 'text-emerald-400', error: 'text-red-400', done: 'text-white/60'};
+      const label = textElement('span', `font-medium shrink-0 w-16 text-xs ${tone[stage] || 'text-white/40'}`, stage);
+      if (card) label.style.color = getComputedStyle(card.querySelector('.agent-icon')).color;
+      const row = document.createElement('div');
+      row.className = 'slide-in log-entry flex gap-3';
+      row.append(
+        textElement('span', 'text-white/15 shrink-0 text-xs tabular-nums', new Date().toLocaleTimeString()),
+        label,
+        textElement('span', 'text-white/50 text-xs', message),
+      );
+      log.append(row);
       log.scrollTop = log.scrollHeight;
     }
 
-    function showOutput(jobId) {
+    function showOutput(jobId, shots) {
       const section = document.getElementById('output-section');
       section.classList.remove('hidden');
 
@@ -1068,12 +949,12 @@
       video.src = `${API_BASE}/download/${jobId}`;
 
       const downloadBtn = document.getElementById('download-btn');
-      downloadBtn.href = `${API_BASE}/download/${jobId}`;
+      downloadBtn.href = video.src;
 
       // Production summary
       document.getElementById('summary-time').textContent = getElapsedFormatted();
-      document.getElementById('summary-shots').textContent = numShotsUsed;
-      const costCNY = (0.1 + numShotsUsed * 3 + 0.2 + 1).toFixed(0);
+      document.getElementById('summary-shots').textContent = shots;
+      const costCNY = (0.1 + shots * 3 + 0.2 + 1).toFixed(0);
       document.getElementById('summary-cost').textContent = `~${costCNY} CNY`;
     }
 
@@ -1086,9 +967,7 @@
     function resetButton() {
       const btn = document.getElementById('create-btn');
       btn.disabled = false;
-      btn.innerHTML = `<svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M14.828 14.828a4 4 0 01-5.656 0M9 10h.01M15 10h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/>
-      </svg> Start Production`;
+      btn.classList.remove('producing');
     }
 
     function playGalleryVideo(el) {
