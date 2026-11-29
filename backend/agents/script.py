@@ -1,7 +1,7 @@
 """Script Agent: refines the Director's outline into production-ready prompts."""
 import json
 from backend.minimax import chat_json
-from backend.production import Outline, ProductionScript
+from backend.production import Outline, ProductionScript, ShotList
 
 
 SYSTEM_PROMPT = """You are the Scriptwriter of an AI film production team. You take the Director's shot outline and refine each shot into production-ready specifications.
@@ -37,7 +37,7 @@ def _strip_markdown_fences(text: str) -> str:
     return text
 
 
-def _call_llm(messages: list, max_tokens: int = 3000) -> ProductionScript:
+def _call_llm(messages: list, max_tokens: int = 3000) -> ShotList:
     return chat_json(messages, max_tokens, _strip_markdown_fences)
 
 
@@ -58,8 +58,9 @@ def run(outline: Outline) -> ProductionScript:
 
     result = _call_llm(messages)
 
-    # Carry over metadata from outline
-    result["title"] = outline["title"]
-    result["style"] = outline["style"]
-    result["total_duration"] = outline["total_duration"]
-    return result
+    return {
+        **result,
+        "title": outline["title"],
+        "style": outline["style"],
+        "total_duration": outline["total_duration"],
+    }

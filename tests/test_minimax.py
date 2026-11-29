@@ -57,6 +57,12 @@ class AgentProtocolTests(unittest.TestCase):
                 self.assertEqual(retry["messages"][:-2], first["messages"])
                 self.assertEqual(retry["messages"][-2], {"role": "assistant", "content": "broken"})
 
+    def test_script_preserves_provider_extensions_and_outline_metadata(self):
+        outline = {"title": "Original", "style": "ink", "total_duration": 18, "shots": []}
+        raw = {"shots": [{"extra": 42}], "unrecognized": "keep", "title": "model guess"}
+        self.replies.append(chat(json.dumps(raw)))
+        self.assertEqual(script.run(outline), {**raw, "title": "Original", "style": "ink", "total_duration": 18})
+
     def test_both_writers_stop_after_one_json_retry(self):
         outline = {"title": "Title", "style": "Style", "total_duration": 18, "shots": []}
         for writer, arg in ((director, "Theme"), (script, outline)):
