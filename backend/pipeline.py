@@ -21,6 +21,8 @@ def run_pipeline(
     include_music: bool = DEFAULT_INCLUDE_MUSIC,
     on_event: Callable[[PipelineEvent], None] | None = None,
     job_id: str | None = None,
+    *,
+    output_dir: str | None = None,
 ) -> PipelineResult:
     """Run the full video production pipeline.
 
@@ -31,12 +33,15 @@ def run_pipeline(
         include_music: Whether to generate background music
         on_event: Callback for progress events
         job_id: Job identifier for isolated output directory
+        output_dir: Exact destination when the caller has already reserved a directory
 
     Returns:
         Dict with output_path and metadata
     """
     # Create job-specific output directory
-    job_output_dir = prepare_output(job_directory(OUTPUT_DIR, job_id) if job_id else OUTPUT_DIR)
+    if output_dir is None and job_id:
+        output_dir = job_directory(OUTPUT_DIR, job_id)
+    job_output_dir = prepare_output(output_dir or OUTPUT_DIR)
 
     def emit(stage, message, progress, data=None):
         if on_event:

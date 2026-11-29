@@ -10,7 +10,8 @@ import threading
 import time
 import unittest
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
+from uuid import UUID
 
 import requests
 import uvicorn
@@ -44,6 +45,14 @@ class JobHttpTests(unittest.TestCase):
             if not thread.is_alive() or time.monotonic() > deadline:
                 raise RuntimeError("Test API did not start")
             time.sleep(0.01)
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = directory.name
+        registry = patch.object(main, "jobs", main.JobRegistry(self.root))
+        registry.start()
+        self.addCleanup(registry.stop)
 
     def request(self, method, path, body=None):
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
@@ -79,7 +88,7 @@ class JobHttpTests(unittest.TestCase):
                 output = Path(tmp, "final.mp4")
                 output.write_bytes(b"offline video fixture")
 
-                def pipeline(prompt, duration, num_shots, include_music, *, on_event, job_id):
+                def pipeline(prompt, duration, num_shots, include_music, *, on_event, output_dir):
                     self.assertEqual((prompt, duration, num_shots, include_music),
                                      ("offline", 30, 3, True))
                     on_event(PipelineEvent("director", "test", 0.15, {"shots": 3}, 100.0))
@@ -139,6 +148,50 @@ class JobHttpTests(unittest.TestCase):
                         self.assertEqual(headers["Content-Type"], "video/mp4")
                         self.assertIn("agentcut_output.mp4", headers["Content-Disposition"])
 
+    def test_job_directory_collision_preserves_output_from_previous_process(self):
+        previous = Path(self.root, "job_12345678")
+        previous.mkdir()
+        old_output = previous / "final.mp4"
+        old_output.write_bytes(b"previous video")
+        ids = [UUID(f"{prefix}-0000-0000-0000-000000000000") for prefix in ("12345678", "aaaaaaaa")]
+
+        def render(*args, output_dir, on_event):
+            output = Path(output_dir, "final.mp4")
+            output.write_bytes(b"new video")
+            return {"output_path": str(output)}
+
+        with (
+            patch("backend.jobs.uuid.uuid4", side_effect=ids),
+            patch.object(main, "run_pipeline", side_effect=render),
+        ):
+            status, _, body = self.request("POST", "/api/create", {"prompt": "collision"})
+            job_id = json.loads(body)["job_id"]
+            self.request("GET", f"/api/stream/{job_id}")
+            self.assertEqual(status, 200)
+            self.assertEqual(old_output.read_bytes(), b"previous video")
+            self.assertEqual(job_id, "aaaaaaaa")
+            status, _, body = self.request("GET", f"/api/download/{job_id}")
+            self.assertEqual((status, body), (200, b"new video"))
+
+    def test_unwritable_job_root_reports_failed_job_without_starting_pipeline(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp, "regular-file")
+            root.write_bytes(b"keep")
+            produce = Mock(return_value={"output_path": "unused"})
+            with patch.object(main, "jobs", main.JobRegistry(str(root))), patch.object(main, "run_pipeline", produce):
+                status, _, body = self.request("POST", "/api/create", {"prompt": "storage unavailable"})
+                job_id = json.loads(body)["job_id"]
+                self.assertEqual(status, 200)
+                _, _, stream = self.request("GET", f"/api/stream/{job_id}")
+                final = json.loads(stream.decode().strip().removeprefix("data: "))
+                self.assertEqual((final["stage"], final["data"]), ("done", {"status": "failed", "output_path": None}))
+                _, _, body = self.request("GET", f"/api/status/{job_id}")
+                job = json.loads(body)
+                self.assertEqual((job["status"], job["progress"], job["events"]), ("failed", 0.0, []))
+                self.assertTrue(job["error"])
+                produce.assert_not_called()
+                self.assertEqual(root.read_bytes(), b"keep")
+
     def test_generated_video_download_over_http(self):
         with tempfile.TemporaryDirectory() as tmp:
             clip = Path(tmp, "clip.mp4")
@@ -175,7 +228,6 @@ class JobHttpTests(unittest.TestCase):
             clock = SimpleNamespace(monotonic=time.monotonic, sleep=lambda seconds: None)
             with (
                 patch("requests.Session.send", side_effect=provider),
-                patch("backend.pipeline.OUTPUT_DIR", tmp),
                 patch("backend.agents.visual.time", clock),
             ):
                 status, _, body = self.request("POST", "/api/create", {

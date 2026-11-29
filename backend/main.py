@@ -29,13 +29,13 @@ logger = logging.getLogger("agentcut")
 
 validate_config()
 
-jobs = JobRegistry()
+jobs = JobRegistry(OUTPUT_DIR)
 
 
 async def _cleanup_old_jobs():
     while True:
         await asyncio.sleep(600)
-        jobs.expire(time.time() - 3600, OUTPUT_DIR)
+        jobs.expire(time.time() - 3600)
 
 
 @asynccontextmanager

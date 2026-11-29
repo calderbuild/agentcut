@@ -8,7 +8,7 @@ import shutil
 import time
 import uuid
 
-from backend.artifacts import job_directory
+from backend.artifacts import reserve_job_directory
 from backend.production import PipelineEvent
 
 logger = logging.getLogger("agentcut.jobs")
@@ -35,23 +35,34 @@ class Job:
 
 class JobRegistry:
     """Only the event loop mutates jobs. Pipeline threads post their events to it."""
-    def __init__(self):
-        self._jobs: dict[str, Job] = {}
+    def __init__(self, output_root: str):
+        self._output_root = output_root
+        self._jobs: dict[str, tuple[Job, str | None]] = {}
         self._workers: set[asyncio.Task] = set()
         self._downloads: Counter[str] = Counter()
 
     def submit(self, produce) -> str:
-        job_id = uuid.uuid4().hex[:8]
-        while job_id in self._jobs:
+        while True:
             job_id = uuid.uuid4().hex[:8]
+            if job_id in self._jobs:
+                continue
+            try:
+                directory = reserve_job_directory(self._output_root, job_id)
+            except OSError as exc:
+                self._jobs[job_id] = (Job(status="failed", error=str(exc)), None)
+                logger.exception("Job %s: could not reserve output directory", job_id)
+                return job_id
+            if directory is not None:
+                break
+
         job = Job()
-        self._jobs[job_id] = job
-        worker = asyncio.create_task(self._run(job_id, job, produce))
+        self._jobs[job_id] = (job, directory)
+        worker = asyncio.create_task(self._run(job_id, job, produce, directory))
         self._workers.add(worker)
         worker.add_done_callback(self._workers.discard)
         return job_id
 
-    async def _run(self, job_id, job, produce):
+    async def _run(self, job_id, job, produce, directory):
         loop = asyncio.get_running_loop()
         job.status = "running"
         started = time.monotonic()
@@ -61,7 +72,7 @@ class JobRegistry:
             loop.call_soon_threadsafe(job._record, event)
 
         try:
-            result = await asyncio.to_thread(produce, job_id=job_id, on_event=post_event)
+            result = await asyncio.to_thread(produce, output_dir=directory, on_event=post_event)
             job.output_path = result["output_path"]
             job.progress = 1.0
             job.status = "completed"
@@ -73,7 +84,8 @@ class JobRegistry:
             logger.exception("Job %s: failed after %.1fs: %s", job_id, time.monotonic() - started, exc)
 
     def get(self, job_id: str) -> Job | None:
-        return self._jobs.get(job_id)
+        entry = self._jobs.get(job_id)
+        return entry[0] if entry is not None else None
 
     @contextmanager
     def hold_output(self, job_id: str):
@@ -85,13 +97,13 @@ class JobRegistry:
             if not self._downloads[job_id]:
                 del self._downloads[job_id]
 
-    def expire(self, cutoff: float, output_dir: str):
-        for job_id, job in list(self._jobs.items()):
+    def expire(self, cutoff: float):
+        for job_id, (job, directory) in list(self._jobs.items()):
             if not job.finished or job.created_at >= cutoff or job_id in self._downloads:
                 continue
-            directory = job_directory(output_dir, job_id)
             try:
-                shutil.rmtree(directory)
+                if directory is not None:
+                    shutil.rmtree(directory)
             except FileNotFoundError:
                 pass
             except OSError:

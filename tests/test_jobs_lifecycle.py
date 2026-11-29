@@ -5,7 +5,7 @@ from pathlib import Path
 import tempfile
 import threading
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 with patch("backend.config.MINIMAX_API_KEY", "offline-test"):
     from backend import main
@@ -15,10 +15,15 @@ from backend.pipeline import PipelineEvent
 
 
 class JobLifecycleTests(unittest.IsolatedAsyncioTestCase):
-    async def test_parallel_events_are_published_before_terminal_status(self):
-        jobs = JobRegistry()
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.jobs = JobRegistry(directory.name)
 
-        def produce(*, on_event, job_id):
+    async def test_parallel_events_are_published_before_terminal_status(self):
+        jobs = self.jobs
+
+        def produce(*, on_event, output_dir):
             def publish(index):
                 on_event(PipelineEvent("visual", f"shot {index}", index / 100))
 
@@ -33,24 +38,22 @@ class JobLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertCountEqual((event["message"] for event in job.events), (f"shot {i}" for i in range(30)))
 
     async def test_cleanup_respects_age_active_downloads_and_open_stream(self):
-        jobs = JobRegistry()
-        with tempfile.TemporaryDirectory() as tmp, patch.object(main, "jobs", jobs):
-            def produce(*, on_event, job_id):
-                directory = Path(tmp, f"job_{job_id}")
-                directory.mkdir()
-                output = directory / "final.mp4"
+        jobs = self.jobs
+        with patch.object(main, "jobs", jobs):
+            def produce(*, on_event, output_dir):
+                output = Path(output_dir, "final.mp4")
                 output.write_bytes(b"video")
                 on_event(PipelineEvent("editor", "done", 1.0))
                 return {"output_path": str(output)}
 
             job_id = jobs.submit(produce)
-            jobs.expire(float("inf"), tmp)
+            jobs.expire(float("inf"))
             self.assertIsNotNone(jobs.get(job_id))
             await jobs.wait_for_workers()
             job = jobs.get(job_id)
             stream = await main.stream_events(job_id)
             output = Path(job.output_path)
-            jobs.expire(job.created_at, tmp)
+            jobs.expire(job.created_at)
             self.assertTrue(output.exists())
 
             response = await main.download_video(job_id)
@@ -60,25 +63,40 @@ class JobLifecycleTests(unittest.IsolatedAsyncioTestCase):
                     # A second download finishes while the first response is sending.
                     with jobs.hold_output(job_id):
                         pass
-                    jobs.expire(float("inf"), tmp)
+                    jobs.expire(float("inf"))
                     self.assertTrue(output.exists())
 
             await response({"type": "http", "method": "GET", "headers": []}, None, send)
             with patch("backend.jobs.shutil.rmtree", side_effect=PermissionError), self.assertLogs(level="ERROR"):
-                jobs.expire(float("inf"), tmp)
+                jobs.expire(float("inf"))
             self.assertIsNotNone(jobs.get(job_id))
-            jobs.expire(float("inf"), tmp)
+            jobs.expire(float("inf"))
             self.assertIsNone(jobs.get(job_id))
             self.assertFalse(output.parent.exists())
             frames = [json.loads(frame.removeprefix("data: ")) async for frame in stream.body_iterator]
             self.assertEqual([frame["stage"] for frame in frames], ["editor", "done"])
             self.assertEqual(frames[-1]["data"], {"status": "completed", "output_path": str(output)})
 
+    async def test_expiry_preserves_directory_after_a_failed_reservation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            jobs = JobRegistry(tmp)
+            with patch("backend.jobs.reserve_job_directory", side_effect=PermissionError("denied")), self.assertLogs(level="ERROR"):
+                job_id = jobs.submit(Mock(side_effect=AssertionError("Pipeline unexpectedly started")))
+            self.assertEqual(jobs.get(job_id).status, "failed")
+            # Another process later owns this ID on disk. Only our in-memory failure expires.
+            other = Path(tmp, f"job_{job_id}")
+            other.mkdir()
+            artifact = other / "final.mp4"
+            artifact.write_bytes(b"previous production")
+            jobs.expire(float("inf"))
+            self.assertIsNone(jobs.get(job_id))
+            self.assertEqual(artifact.read_bytes(), b"previous production")
+
     async def test_shutdown_waits_for_started_jobs(self):
-        jobs = JobRegistry()
+        jobs = self.jobs
         started, release = threading.Event(), threading.Event()
 
-        def produce(*, job_id, on_event):
+        def produce(*, output_dir, on_event):
             started.set()
             if not release.wait(5):
                 raise RuntimeError("Test pipeline timed out")
