@@ -1,15 +1,18 @@
-"""Exercise the public job API on loopback, with a local pipeline stand-in."""
+"""Exercise the public job API on loopback without external provider traffic."""
 import http.client
 import json
 from pathlib import Path
 import re
 import socket
+import subprocess
 import tempfile
 import threading
 import time
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
+import requests
 import uvicorn
 
 with patch("backend.config.MINIMAX_API_KEY", "offline-test"):
@@ -135,3 +138,62 @@ class JobHttpTests(unittest.TestCase):
                         self.assertEqual((status, body), (200, output.read_bytes()))
                         self.assertEqual(headers["Content-Type"], "video/mp4")
                         self.assertIn("agentcut_output.mp4", headers["Content-Disposition"])
+
+    def test_generated_video_download_over_http(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            clip = Path(tmp, "clip.mp4")
+            tone = Path(tmp, "tone.mp3")
+            subprocess.run([
+                "ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=blue:s=128x96:d=0.5",
+                "-f", "lavfi", "-i", "sine=duration=0.5", "-map", "0:v", "-c:v", "libx264",
+                str(clip), "-map", "1:a", str(tone),
+            ], check=True)
+            shot = {"shot_number": 1, "duration": 6, "narration": "Offline", "mood": "calm"}
+            scripts = iter((
+                {"title": "Test", "style": "film", "total_duration": 18, "shots": [shot]},
+                {"shots": [{**shot, "video_prompt": "Blue sky", "subtitle": "Offline"}]},
+            ))
+            audio = {"data": {"audio": tone.read_bytes().hex()}}
+            fixtures = {
+                "/v1/t2a_v2": audio, "/v1/music_generation": audio,
+                "/v1/video_generation": {"task_id": "T1"},
+                "/v1/query/video_generation?task_id=T1": {"status": "Success", "file_id": "F1"},
+                "/v1/files/retrieve?file_id=F1": {"file": {"download_url": "https://media.invalid/clip"}},
+                "/clip": clip.read_bytes(),
+            }
+
+            def provider(request, **kwargs):
+                if request.path_url == "/v1/text/chatcompletion_v2":
+                    body = {"choices": [{"message": {"content": json.dumps(next(scripts))}}]}
+                else:
+                    body = fixtures[request.path_url]
+                response = requests.Response()
+                response.status_code = 200
+                response._content = body if isinstance(body, bytes) else json.dumps(body).encode()
+                return response
+
+            clock = SimpleNamespace(monotonic=time.monotonic, sleep=lambda seconds: None)
+            with (
+                patch("requests.Session.send", side_effect=provider),
+                patch("backend.pipeline.OUTPUT_DIR", tmp),
+                patch("backend.agents.visual.time", clock),
+            ):
+                status, _, body = self.request("POST", "/api/create", {
+                    "prompt": "Offline film", "num_shots": 1, "duration": 18, "include_music": True,
+                })
+                self.assertEqual(status, 200)
+                job = json.loads(body)["job_id"]
+                status, _, body = self.request("GET", f"/api/stream/{job}")
+                self.assertEqual(status, 200)
+                events = [json.loads(frame.removeprefix("data: "))
+                          for frame in body.decode().split("\n\n") if frame]
+                self.assertEqual((events[-1]["stage"], events[-1]["data"]["status"]), ("done", "completed"))
+                self.assertEqual({event["stage"] for event in events},
+                                 {"director", "script", "visual", "voice", "music", "editor", "complete", "done"})
+                self.assertFalse(any(event["data"].get("skipped") for event in events))
+                status, headers, video = self.request("GET", f"/api/download/{job}")
+                self.assertEqual((status, headers["Content-Type"]), (200, "video/mp4"))
+                streams = json.loads(subprocess.check_output([
+                    "ffprobe", "-v", "error", "-show_entries", "stream=codec_name", "-of", "json", "pipe:0",
+                ], input=video))["streams"]
+                self.assertEqual([stream["codec_name"] for stream in streams], ["h264", "aac"])
