@@ -52,8 +52,11 @@ def download_file(file_id: str, filename: str, output_dir: str = None) -> str:
     video_resp = requests.get(download_url, timeout=REQUEST_TIMEOUT)
     if not video_resp.ok:
         raise RuntimeError(f"Video download failed: HTTP {video_resp.status_code}")
+    content = video_resp.content
+    if not content:
+        raise RuntimeError("Video download failed: empty response")
     with open(out_path, "wb") as f:
-        f.write(video_resp.content)
+        f.write(content)
     return out_path
 
 

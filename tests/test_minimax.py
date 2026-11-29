@@ -187,6 +187,23 @@ class AgentProtocolTests(unittest.TestCase):
         self.assertEqual(Path(self.out, "test_video.mp4").read_bytes(), b"video")
         self.assertEqual(sorted(path.name for path in Path(self.out).iterdir()), ["test_tts.mp3", "test_video.mp4"])
 
+    def test_smoke_rejects_empty_audio_and_empty_download(self):
+        self.replies.extend([
+            response({"data": {"audio": "  "}}), response({"task_id": "T1"}),
+            response({"status": "Success", "file_id": "F1"}),
+            response({"file": {"download_url": "https://media.invalid/clip"}}), response(b""),
+        ])
+        summary = io.StringIO()
+        with (
+            patch.object(live_check, "OUTPUT_DIR", self.out),
+            patch.object(live_check, "validate_config"),
+            redirect_stdout(summary),
+        ):
+            self.assertEqual(live_check.main(), 1)
+        self.assertIn("TTS: FAIL", summary.getvalue())
+        self.assertIn("Video: FAIL", summary.getvalue())
+        self.assertEqual(list(Path(self.out).iterdir()), [])
+
     def test_smoke_command_fails_if_video_was_only_queued(self):
         self.replies.extend([
             response({"data": {"audio": "ff"}}), response({"task_id": "T1"}),

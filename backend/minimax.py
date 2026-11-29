@@ -39,5 +39,8 @@ def write_audio(endpoint: str, payload: dict, path: str, operation: str) -> str:
     audio = (data.get("data") or {}).get("audio")
     if audio is None:
         raise RuntimeError(f"{operation} failed: missing audio in MiniMax response")
-    Path(path).write_bytes(bytes.fromhex(audio))
+    audio_bytes = bytes.fromhex(audio)
+    if not audio_bytes:
+        raise RuntimeError(f"{operation} failed: empty audio in MiniMax response")
+    Path(path).write_bytes(audio_bytes)
     return path
