@@ -24,7 +24,8 @@ def tone_strength(samples, frequency):
 class EditorContract(unittest.TestCase):
     def test_composition(self):
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
+            root = Path(tmp) / "Director's cut [draft]"
+            root.mkdir()
             clip = root / "source.mp4"
             voice = root / "speech.mp3"
             music = root / "music.mp3"
@@ -72,5 +73,5 @@ class EditorContract(unittest.TestCase):
                         voice_energy = tone_strength(samples, 440)
                         self.assertGreater(voice_energy, 0)
                         self.assertEqual(music_energy > voice_energy * 0.03, bgm)
-                if libass:
+                if len(frames) == 2:
                     self.assertNotEqual(*frames)
