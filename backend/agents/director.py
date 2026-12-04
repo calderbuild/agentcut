@@ -1,6 +1,6 @@
 """Director Agent: understands user intent and creates a shot-by-shot outline."""
-import json
-from backend.config import MINIMAX_BASE_URL, api_session
+from backend.minimax import chat_json
+from backend.production import DEFAULT_DURATION, DEFAULT_NUM_SHOTS, Outline
 
 
 SYSTEM_PROMPT = """You are the Director of an AI film production team. Your job is to take the user's creative idea and break it down into a detailed shot-by-shot outline for a short video.
@@ -45,30 +45,11 @@ def _strip_markdown_fences(text: str) -> str:
     return text
 
 
-def _call_llm(messages: list, max_tokens: int = 2000) -> str:
-    """Call MiniMax LLM and return the content string."""
-    url = f"{MINIMAX_BASE_URL}/text/chatcompletion_v2"
-    payload = {
-        "model": "MiniMax-M1",
-        "messages": messages,
-        "temperature": 0.7,
-        "max_tokens": max_tokens,
-    }
-    resp = api_session.post(url, json=payload)
-    resp.raise_for_status()
-    data = resp.json()
-
-    base_resp = data.get("base_resp", {})
-    if base_resp.get("status_code", 0) != 0:
-        raise RuntimeError(f"MiniMax API error: {base_resp.get('status_msg', 'unknown')} (code {base_resp.get('status_code')})")
-
-    content = data.get("choices", [{}])[0].get("message", {}).get("content", "")
-    if not content:
-        raise RuntimeError("MiniMax API returned empty response")
-    return content
+def _call_llm(messages: list, max_tokens: int = 2000) -> Outline:
+    return chat_json(messages, max_tokens, _strip_markdown_fences)
 
 
-def run(user_prompt: str, duration: int = 30, num_shots: int = 3) -> dict:
+def run(user_prompt: str, duration: int = DEFAULT_DURATION, num_shots: int = DEFAULT_NUM_SHOTS) -> Outline:
     """Generate a shot outline from user's creative prompt."""
     user_message = (
         f"Create a {duration}-second video with {num_shots} shots.\n"
@@ -81,12 +62,4 @@ def run(user_prompt: str, duration: int = 30, num_shots: int = 3) -> dict:
         {"role": "user", "content": user_message},
     ]
 
-    content = _call_llm(messages)
-    try:
-        return json.loads(_strip_markdown_fences(content))
-    except json.JSONDecodeError:
-        # Retry once with explicit JSON instruction
-        messages.append({"role": "assistant", "content": content})
-        messages.append({"role": "user", "content": "Your response was not valid JSON. Please return ONLY valid JSON with no markdown or extra text."})
-        content = _call_llm(messages)
-        return json.loads(_strip_markdown_fences(content))
+    return _call_llm(messages)

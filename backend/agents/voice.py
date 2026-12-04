@@ -1,12 +1,12 @@
 """Voice Agent: generates voiceover audio via MiniMax TTS API."""
 import os
-import json
-from backend.config import MINIMAX_BASE_URL, OUTPUT_DIR, api_session
+from backend.artifacts import prepare_output
+from backend.minimax import write_audio
+from backend.production import ProgressCallback, ShotList, VoiceArtifact
 
 
-def generate_tts(text: str, filename: str, voice_id: str = "English_expressive_narrator", mood: str = "neutral", output_dir: str = None) -> str:
+def generate_tts(text: str, filename: str, voice_id: str = "English_expressive_narrator", mood: str = "neutral", output_dir: str | None = None) -> str:
     """Generate TTS audio for text, return local file path."""
-    url = f"{MINIMAX_BASE_URL}/t2a_v2"
 
     # Map mood to emotion parameter
     emotion_map = {
@@ -40,31 +40,23 @@ def generate_tts(text: str, filename: str, voice_id: str = "English_expressive_n
         },
     }
 
-    resp = api_session.post(url, json=payload)
-    resp.raise_for_status()
-    data = resp.json()
-
-    base_resp = data.get("base_resp", {})
-    if base_resp.get("status_code", 0) != 0:
-        raise RuntimeError(f"MiniMax TTS error: {base_resp.get('status_msg', 'unknown')} (code {base_resp.get('status_code')})")
-
-    if "data" not in data or "audio" not in data["data"]:
-        raise RuntimeError(f"TTS failed: {json.dumps(data)[:500]}")
-
-    audio_bytes = bytes.fromhex(data["data"]["audio"])
-    out_path = os.path.join(output_dir or OUTPUT_DIR, filename)
-    with open(out_path, "wb") as f:
-        f.write(audio_bytes)
-    return out_path
+    path = os.path.join(prepare_output(output_dir), filename)
+    return write_audio("t2a_v2", payload, path, operation="TTS")
 
 
-def run(script: dict, on_progress=None, output_dir: str = None) -> list:
+def run(
+    script: ShotList, on_progress: ProgressCallback | None = None, output_dir: str | None = None,
+) -> list[VoiceArtifact]:
     """Generate voiceover for all shots. Returns list of audio file paths."""
     shots = script["shots"]
-    results = []
+    if not shots:
+        raise ValueError("Voice agent received no shots")
+    results: list[VoiceArtifact] = []
 
     for i, shot in enumerate(shots):
-        narration = shot["narration"]
+        narration = shot["narration"].strip()
+        if not narration:
+            raise ValueError(f"Shot {shot['shot_number']} has empty narration")
         mood = shot.get("mood", "neutral")
         filename = f"voice_{i + 1}.mp3"
         path = generate_tts(narration, filename, mood=mood, output_dir=output_dir)

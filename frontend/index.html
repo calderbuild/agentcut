@@ -168,28 +168,36 @@
       animation: glow-pulse 1.5s ease-in-out infinite;
     }
 
-    /* ---- Agent pipeline connector lines ---- */
+    /* ---- Agent pipeline grid ---- */
     .pipeline-grid {
       position: relative;
     }
-    .pipeline-connector {
-      position: absolute;
-      top: 50%;
-      height: 2px;
-      background: linear-gradient(90deg, rgba(99,102,241,0.15), rgba(99,102,241,0.3), rgba(99,102,241,0.15));
-      transform: translateY(-50%);
-      z-index: 0;
+
+    /* ---- Focus and accessibility ---- */
+    .prompt-box {
+      transition: border-color 0.2s ease, box-shadow 0.2s ease;
     }
-    .pipeline-connector::after {
-      content: '';
-      position: absolute;
-      right: -3px;
-      top: -3px;
-      width: 8px;
-      height: 8px;
-      border-top: 2px solid rgba(99,102,241,0.3);
-      border-right: 2px solid rgba(99,102,241,0.3);
-      transform: rotate(45deg);
+    .prompt-box:focus-within {
+      border-color: rgba(99,102,241,0.45);
+      box-shadow: 0 0 0 3px rgba(99,102,241,0.14), 0 0 80px rgba(99,102,241,0.08), 0 25px 50px rgba(0,0,0,0.25) !important;
+    }
+    button:focus-visible, a:focus-visible, select:focus-visible, input:focus-visible {
+      outline: 2px solid #818cf8;
+      outline-offset: 2px;
+    }
+    .stage-status {
+      overflow-wrap: anywhere;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .mesh-bg::before, .mesh-bg::after, .pulse-dot, #progress-bar, #progress-bar::after,
+      .fade-up, .slide-in, .agent-card.glow {
+        animation: none !important;
+      }
+      * {
+        transition-duration: 0.01ms !important;
+        scroll-behavior: auto !important;
+      }
     }
 
     /* ---- Agent cards ---- */
@@ -275,6 +283,10 @@
     #event-log::-webkit-scrollbar { width: 4px; }
     #event-log::-webkit-scrollbar-track { background: transparent; }
     #event-log::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.1); border-radius: 4px; }
+
+    #create-btn .busy-label, #create-btn.producing .idle-label, #create-btn.producing svg { display: none; }
+    #create-btn.producing .busy-label { display: inline; }
+    .agent-card.skipped .stage-status { color: #fbbf24; }
 
     /* ---- Button hover glow ---- */
     .btn-primary {
@@ -401,11 +413,11 @@
         </div>
       </div>
       <div class="flex items-center gap-4">
-        <div class="flex items-center gap-1.5 text-xs text-emerald-400/70">
-          <div class="w-1.5 h-1.5 rounded-full bg-emerald-400 pulse-dot"></div>
-          <span>System Online</span>
+        <div id="health-indicator" class="flex items-center gap-1.5 text-xs text-white/40" aria-live="polite">
+          <div id="health-dot" class="w-1.5 h-1.5 rounded-full bg-white/40"></div>
+          <span id="health-text">Checking...</span>
         </div>
-        <a href="https://github.com/calderbuild" target="_blank" class="text-white/30 hover:text-white/60 transition-colors text-sm">GitHub</a>
+        <a href="https://github.com/calderbuild/agentcut" target="_blank" rel="noopener noreferrer" class="text-white/40 hover:text-white/80 transition-colors text-sm">GitHub</a>
       </div>
     </div>
   </header>
@@ -428,109 +440,113 @@
         </p>
       </div>
 
-      <div class="fade-up fade-up-d3 glass-elevated rounded-2xl p-6 max-w-3xl mx-auto shadow-2xl shadow-black/20" style="box-shadow: 0 0 80px rgba(99,102,241,0.06), 0 25px 50px rgba(0,0,0,0.25);">
-        <textarea id="prompt-input" rows="3" placeholder="e.g. A 30-second cinematic product intro for an AI writing assistant, highlighting speed and quality..."
-          class="w-full bg-transparent text-white/90 placeholder-white/15 text-base leading-relaxed resize-none focus:outline-none mb-5 font-light"></textarea>
+      <div class="fade-up fade-up-d3 prompt-box glass-elevated rounded-2xl p-5 sm:p-6 max-w-3xl mx-auto shadow-2xl shadow-black/20" style="box-shadow: 0 0 80px rgba(99,102,241,0.06), 0 25px 50px rgba(0,0,0,0.25);">
+        <textarea id="prompt-input" rows="3" maxlength="1000" aria-label="Video description"
+          placeholder="e.g. A 30-second cinematic product intro for an AI writing assistant, highlighting speed and quality..."
+          class="w-full bg-transparent text-white/90 placeholder-white/25 text-base leading-relaxed resize-none focus:outline-none mb-2 font-light"></textarea>
+
+        <div class="flex items-center justify-between gap-2 mb-4 min-h-[18px]">
+          <span id="prompt-error" role="alert" class="text-xs text-red-400 hidden"></span>
+          <span id="prompt-count" class="text-[11px] text-white/30 font-mono tabular-nums ml-auto">0 / 1000 · Ctrl/Cmd+Enter</span>
+        </div>
 
         <div class="flex items-center justify-between flex-wrap gap-4">
-          <div class="flex gap-5 items-center">
-            <label class="flex items-center gap-2 text-sm text-white/40">
+          <div class="flex flex-wrap gap-4 sm:gap-5 items-center">
+            <label class="flex items-center gap-2 text-sm text-white/50">
               <span class="text-xs uppercase tracking-wider font-medium">Duration</span>
-              <select id="duration-select" class="bg-white/[0.04] border border-white/[0.08] rounded-lg px-3 py-1.5 text-white/80 text-sm focus:outline-none focus:border-brand-500/40 transition-colors cursor-pointer">
+              <select id="duration-select" class="bg-white/[0.04] border border-white/[0.08] rounded-lg px-3 py-1.5 text-white/85 text-sm focus:outline-none focus:border-brand-500/40 transition-colors cursor-pointer">
                 <option value="18-3">18s (3 shots)</option>
                 <option value="30-3" selected>30s (3 shots)</option>
                 <option value="30-5">30s (5 shots)</option>
               </select>
             </label>
-            <label class="flex items-center gap-2 text-sm text-white/40 cursor-pointer select-none">
+            <label class="flex items-center gap-2 text-sm text-white/50 cursor-pointer select-none">
               <input type="checkbox" id="music-toggle" checked class="rounded accent-brand-500">
               <span class="text-xs uppercase tracking-wider font-medium">Music</span>
             </label>
           </div>
 
-          <button id="create-btn" onclick="startProduction()"
+          <button id="create-btn" type="button" onclick="startProduction()"
             class="btn-primary bg-gradient-to-r from-brand-500 to-brand-600 hover:from-brand-400 hover:to-brand-500 text-white px-7 py-2.5 rounded-xl font-medium text-sm flex items-center gap-2 tracking-wide">
-            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M14.828 14.828a4 4 0 01-5.656 0M9 10h.01M15 10h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/>
+            <svg class="w-4 h-4" fill="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M8 5.14v14l11-7-11-7z"/>
             </svg>
-            Start Production
+            <span class="idle-label">Start Production</span><span class="busy-label">Producing...</span>
           </button>
         </div>
       </div>
 
-      <!-- Style Presets (Task 3.2) -->
+      <!-- Style Presets -->
       <div class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-3 mt-6 max-w-3xl mx-auto">
-        <button onclick="setPreset('A 30-second cinematic product intro for an AI writing assistant, highlighting speed and quality. Futuristic tech style.', '30-3', true)"
+        <button type="button" onclick="setPreset('A 30-second cinematic product intro for an AI writing assistant, highlighting speed and quality. Futuristic tech style.', '30-3', true)"
           class="template-chip glass rounded-xl p-3 text-center border border-white/[0.06] hover:border-brand-500/30 transition-all group">
           <div class="w-10 h-10 mx-auto mb-2 rounded-lg flex items-center justify-center" style="background: linear-gradient(135deg, #6366f1, #8b5cf6);">
             <svg class="w-5 h-5 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M9.75 17L9 20l-1 1h8l-1-1-.75-3M3 13h18M5 17h14a2 2 0 002-2V5a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z"/></svg>
           </div>
-          <div class="text-xs font-medium text-white/50 group-hover:text-white/80 transition-colors">Tech Product</div>
+          <div class="text-xs font-medium text-white/60 group-hover:text-white/90 transition-colors">Tech Product</div>
         </button>
-        <button onclick="setPreset('A 30-second travel vlog opening showing stunning aerial views of Santorini, Greece. Warm, inviting cinematic style with golden hour lighting.', '30-3', true)"
+        <button type="button" onclick="setPreset('A 30-second travel vlog opening showing stunning aerial views of Santorini, Greece. Warm, inviting cinematic style with golden hour lighting.', '30-3', true)"
           class="template-chip glass rounded-xl p-3 text-center border border-white/[0.06] hover:border-brand-500/30 transition-all group">
           <div class="w-10 h-10 mx-auto mb-2 rounded-lg flex items-center justify-center" style="background: linear-gradient(135deg, #f59e0b, #ef4444);">
             <svg class="w-5 h-5 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M3.055 11H5a2 2 0 012 2v1a2 2 0 002 2 2 2 0 012 2v2.945M8 3.935V5.5A2.5 2.5 0 0010.5 8h.5a2 2 0 012 2 2 2 0 104 0 2 2 0 012-2h1.064M15 20.488V18a2 2 0 012-2h3.064M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
           </div>
-          <div class="text-xs font-medium text-white/50 group-hover:text-white/80 transition-colors">Travel Vlog</div>
+          <div class="text-xs font-medium text-white/60 group-hover:text-white/90 transition-colors">Travel Vlog</div>
         </button>
-        <button onclick="setPreset('A 18-second social media ad for a fitness app. Dynamic, energetic editing with bold motion and vibrant colors.', '18-3', true)"
+        <button type="button" onclick="setPreset('A 18-second social media ad for a fitness app. Dynamic, energetic editing with bold motion and vibrant colors.', '18-3', true)"
           class="template-chip glass rounded-xl p-3 text-center border border-white/[0.06] hover:border-brand-500/30 transition-all group">
           <div class="w-10 h-10 mx-auto mb-2 rounded-lg flex items-center justify-center" style="background: linear-gradient(135deg, #10b981, #06b6d4);">
             <svg class="w-5 h-5 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M13 10V3L4 14h7v7l9-11h-7z"/></svg>
           </div>
-          <div class="text-xs font-medium text-white/50 group-hover:text-white/80 transition-colors">Social Media Ad</div>
+          <div class="text-xs font-medium text-white/60 group-hover:text-white/90 transition-colors">Social Media Ad</div>
         </button>
-        <button onclick="setPreset('A 30-second educational explainer video about how photosynthesis works. Clear, engaging visual style with diagrams and nature footage.', '30-5', true)"
+        <button type="button" onclick="setPreset('A 30-second educational explainer video about how photosynthesis works. Clear, engaging visual style with diagrams and nature footage.', '30-5', true)"
           class="template-chip glass rounded-xl p-3 text-center border border-white/[0.06] hover:border-brand-500/30 transition-all group">
           <div class="w-10 h-10 mx-auto mb-2 rounded-lg flex items-center justify-center" style="background: linear-gradient(135deg, #3b82f6, #2dd4bf);">
             <svg class="w-5 h-5 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.747 0 3.332.477 4.5 1.253v13C19.832 18.477 18.247 18 16.5 18c-1.746 0-3.332.477-4.5 1.253"/></svg>
           </div>
-          <div class="text-xs font-medium text-white/50 group-hover:text-white/80 transition-colors">Explainer</div>
+          <div class="text-xs font-medium text-white/60 group-hover:text-white/90 transition-colors">Explainer</div>
         </button>
-        <button onclick="setPreset('A 30-second brand story video for a sustainable coffee company. Warm cinematic style showing the journey from farm to cup.', '30-3', true)"
+        <button type="button" onclick="setPreset('A 30-second brand story video for a sustainable coffee company. Warm cinematic style showing the journey from farm to cup.', '30-3', true)"
           class="template-chip glass rounded-xl p-3 text-center border border-white/[0.06] hover:border-brand-500/30 transition-all group">
           <div class="w-10 h-10 mx-auto mb-2 rounded-lg flex items-center justify-center" style="background: linear-gradient(135deg, #ec4899, #f97316);">
             <svg class="w-5 h-5 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M4.318 6.318a4.5 4.5 0 000 6.364L12 20.364l7.682-7.682a4.5 4.5 0 00-6.364-6.364L12 7.636l-1.318-1.318a4.5 4.5 0 00-6.364 0z"/></svg>
           </div>
-          <div class="text-xs font-medium text-white/50 group-hover:text-white/80 transition-colors">Brand Story</div>
+          <div class="text-xs font-medium text-white/60 group-hover:text-white/90 transition-colors">Brand Story</div>
         </button>
       </div>
 
-      <!-- Demo Gallery (Task 3.1) -->
+      <!-- Showcase Prompts -->
       <div class="mt-16 max-w-3xl mx-auto">
-        <h3 class="section-heading text-base font-semibold text-white mb-6 tracking-tight">Gallery</h3>
+        <h3 class="section-heading text-base font-semibold text-white mb-6 tracking-tight">Showcase Prompts</h3>
         <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
-          <div class="glass rounded-2xl overflow-hidden group cursor-pointer" onclick="playGalleryVideo(this)">
-            <div class="aspect-video bg-gradient-to-br from-brand-900/50 to-purple-900/50 flex items-center justify-center relative">
-              <video class="w-full h-full object-cover absolute inset-0" preload="metadata" muted loop
-                src="https://i.imgur.com/placeholder.mp4"
-                poster="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 400 225'%3E%3Crect fill='%231a1a2e' width='400' height='225'/%3E%3Ctext x='200' y='112' text-anchor='middle' fill='%234a4a6a' font-size='14' font-family='system-ui'%3EDemo Video%3C/text%3E%3C/svg%3E">
-              </video>
-              <div class="gallery-play-btn relative z-10 w-12 h-12 rounded-full bg-white/10 backdrop-blur flex items-center justify-center border border-white/20 group-hover:bg-white/20 transition-all group-hover:scale-110">
-                <svg class="w-5 h-5 text-white ml-0.5" fill="currentColor" viewBox="0 0 24 24"><polygon points="5 3 19 12 5 21 5 3"/></svg>
+          <button type="button"
+            onclick="loadShowcase('A 30-second cinematic product intro for an AI writing assistant, highlighting speed and quality. Futuristic sci-fi aesthetic with subtle neon highlights.', '30-3', true)"
+            class="glass rounded-2xl overflow-hidden text-left group hover:border-brand-500/30 transition-all">
+            <div class="aspect-video bg-gradient-to-br from-brand-900/60 via-indigo-950/60 to-purple-900/50 flex flex-col items-center justify-center p-6 relative">
+              <div class="w-11 h-11 rounded-full bg-white/10 backdrop-blur flex items-center justify-center border border-white/20 group-hover:bg-brand-500/30 group-hover:border-brand-400/50 transition-all mb-3">
+                <svg class="w-5 h-5 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d="M13 10V3L4 14h7v7l9-11h-7z"/></svg>
               </div>
+              <span class="text-xs font-medium text-white/70 group-hover:text-white transition-colors">Use this storyboard prompt</span>
             </div>
             <div class="p-4">
-              <div class="text-sm font-medium text-white/80">AI Writing Assistant</div>
-              <div class="text-xs text-white/30 mt-1">30s -- 3 shots -- Cinematic sci-fi</div>
+              <div class="text-sm font-medium text-white/90">AI Writing Assistant</div>
+              <div class="text-xs text-white/40 mt-1">30s · 3 shots · Cinematic sci-fi</div>
             </div>
-          </div>
-          <div class="glass rounded-2xl overflow-hidden group cursor-pointer" onclick="playGalleryVideo(this)">
-            <div class="aspect-video bg-gradient-to-br from-amber-900/30 to-red-900/30 flex items-center justify-center relative">
-              <video class="w-full h-full object-cover absolute inset-0" preload="metadata" muted loop
-                src="https://i.imgur.com/placeholder2.mp4"
-                poster="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 400 225'%3E%3Crect fill='%232a1a1a' width='400' height='225'/%3E%3Ctext x='200' y='112' text-anchor='middle' fill='%236a4a4a' font-size='14' font-family='system-ui'%3EDemo Video%3C/text%3E%3C/svg%3E">
-              </video>
-              <div class="gallery-play-btn relative z-10 w-12 h-12 rounded-full bg-white/10 backdrop-blur flex items-center justify-center border border-white/20 group-hover:bg-white/20 transition-all group-hover:scale-110">
-                <svg class="w-5 h-5 text-white ml-0.5" fill="currentColor" viewBox="0 0 24 24"><polygon points="5 3 19 12 5 21 5 3"/></svg>
+          </button>
+          <button type="button"
+            onclick="loadShowcase('A 30-second travel vlog opening showing stunning aerial views of Santorini, Greece at golden hour. Warm cinematic lighting, gentle drone movement, inspiring mood.', '30-3', true)"
+            class="glass rounded-2xl overflow-hidden text-left group hover:border-amber-500/30 transition-all">
+            <div class="aspect-video bg-gradient-to-br from-amber-900/40 via-orange-950/50 to-red-900/40 flex flex-col items-center justify-center p-6 relative">
+              <div class="w-11 h-11 rounded-full bg-white/10 backdrop-blur flex items-center justify-center border border-white/20 group-hover:bg-amber-500/30 group-hover:border-amber-400/50 transition-all mb-3">
+                <svg class="w-5 h-5 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d="M15 10l4.553-2.276A1 1 0 0121 8.618v6.764a1 1 0 01-1.447.894L15 14M5 18h8a2 2 0 002-2V8a2 2 0 00-2-2H5a2 2 0 00-2 2v8a2 2 0 002 2z"/></svg>
               </div>
+              <span class="text-xs font-medium text-white/70 group-hover:text-white transition-colors">Use this storyboard prompt</span>
             </div>
             <div class="p-4">
-              <div class="text-sm font-medium text-white/80">Santorini Travel Vlog</div>
-              <div class="text-xs text-white/30 mt-1">30s -- 3 shots -- Warm cinematic</div>
+              <div class="text-sm font-medium text-white/90">Santorini Travel Vlog</div>
+              <div class="text-xs text-white/40 mt-1">30s · 3 shots · Warm cinematic</div>
             </div>
-          </div>
+          </button>
         </div>
       </div>
     </section>
@@ -539,18 +555,7 @@
     <section id="pipeline-section" class="hidden mb-16">
       <h3 class="section-heading text-base font-semibold text-white mb-8 tracking-tight">Agent Pipeline</h3>
 
-      <div class="pipeline-grid grid grid-cols-6 gap-4 mb-8">
-        <!-- Connector lines between agents -->
-        <svg class="absolute inset-0 w-full h-full pointer-events-none z-0" style="top: 0; left: 0;" preserveAspectRatio="none">
-          <defs>
-            <linearGradient id="connGrad" x1="0%" y1="0%" x2="100%" y2="0%">
-              <stop offset="0%" style="stop-color:rgba(99,102,241,0.08)" />
-              <stop offset="50%" style="stop-color:rgba(99,102,241,0.25)" />
-              <stop offset="100%" style="stop-color:rgba(99,102,241,0.08)" />
-            </linearGradient>
-          </defs>
-        </svg>
-
+      <div class="pipeline-grid grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 sm:gap-4 mb-8">
         <div id="stage-director" class="agent-card glass rounded-2xl p-4 pt-5 text-center opacity-30">
           <div class="agent-icon icon-director">
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M7 4v16M17 4v16M3 8h4M17 8h4M3 12h18M3 16h4M17 16h4M7 2l5 3 5-3"/></svg>
@@ -612,8 +617,8 @@
         </div>
       </div>
 
-      <!-- Connector arrows between cards (rendered below cards, visible via CSS) -->
-      <div class="flex justify-center gap-0 mb-8 -mt-5 px-2">
+      <!-- Connector arrows between cards (desktop 6-column view only) -->
+      <div class="hidden lg:flex justify-center gap-0 mb-8 -mt-5 px-2" aria-hidden="true">
         <div class="flex-1 flex items-center justify-center">
           <div class="w-full h-px bg-gradient-to-r from-transparent via-purple-500/20 to-blue-500/20"></div>
           <svg class="w-3 h-3 text-blue-500/30 shrink-0 -ml-0.5" viewBox="0 0 12 12" fill="currentColor"><path d="M4 2l6 4-6 4V2z"/></svg>
@@ -637,11 +642,11 @@
       </div>
 
       <!-- Progress Bar -->
-      <div class="glass rounded-2xl p-5 mb-5">
-        <div class="flex justify-between text-sm mb-3">
-          <span id="progress-label" class="text-white/50 font-medium text-sm">Starting production...</span>
-          <div class="flex items-center gap-3">
-            <span id="elapsed-time" class="text-white/30 text-xs font-mono tabular-nums">00:00</span>
+      <div class="glass rounded-2xl p-5 mb-5" aria-live="polite">
+        <div class="flex justify-between text-sm mb-3 gap-3">
+          <span id="progress-label" class="text-white/60 font-medium text-sm">Starting production...</span>
+          <div class="flex items-center gap-3 shrink-0">
+            <span id="elapsed-time" class="text-white/40 text-xs font-mono tabular-nums">00:00</span>
             <span id="progress-pct" class="text-brand-400 font-semibold tabular-nums">0%</span>
           </div>
         </div>
@@ -650,25 +655,25 @@
         </div>
       </div>
 
-      <!-- Error Banner (Task 2.2) -->
-      <div id="error-banner" class="hidden glass rounded-2xl p-5 mb-5 border border-red-500/20 bg-red-500/5">
+      <!-- Error Banner -->
+      <div id="error-banner" role="alert" class="hidden glass rounded-2xl p-5 mb-5 border border-red-500/20 bg-red-500/5">
         <div class="flex items-start gap-3">
           <div class="w-8 h-8 rounded-lg bg-red-500/15 flex items-center justify-center shrink-0 mt-0.5">
             <svg class="w-4 h-4 text-red-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-2.5L13.732 4c-.77-.833-1.964-.833-2.732 0L4.082 16.5c-.77.833.192 2.5 1.732 2.5z"/></svg>
           </div>
           <div class="flex-1">
             <h4 class="text-sm font-semibold text-red-400 mb-1">Production Failed</h4>
-            <p id="error-message" class="text-xs text-white/50 mb-3"></p>
-            <button onclick="retryProduction()" class="text-xs px-3 py-1.5 rounded-lg bg-red-500/10 border border-red-500/20 text-red-400 hover:bg-red-500/20 transition-colors font-medium">Try Again</button>
+            <p id="error-message" class="text-xs text-white/60 mb-3 break-words"></p>
+            <button type="button" onclick="retryProduction()" class="text-xs px-3 py-1.5 rounded-lg bg-red-500/10 border border-red-500/20 text-red-400 hover:bg-red-500/20 transition-colors font-medium">Try Again</button>
           </div>
         </div>
       </div>
 
-      <!-- Script Preview (Task 2.4) -->
+      <!-- Script Preview -->
       <div id="script-preview" class="hidden glass rounded-2xl p-5 mb-5">
-        <button onclick="toggleScriptPreview()" class="flex items-center gap-2 w-full text-left">
+        <button type="button" id="script-preview-toggle" aria-expanded="false" onclick="toggleScriptPreview()" class="flex items-center gap-2 w-full text-left">
           <svg id="script-preview-arrow" class="w-3 h-3 text-white/40 transition-transform" fill="currentColor" viewBox="0 0 12 12"><path d="M4 2l6 4-6 4V2z"/></svg>
-          <h4 class="text-xs font-semibold text-white/40 uppercase tracking-wider">Script Preview</h4>
+          <h4 class="text-xs font-semibold text-white/50 uppercase tracking-wider">Script Preview</h4>
         </button>
         <div id="script-preview-content" class="hidden mt-3 space-y-2">
         </div>
@@ -689,10 +694,10 @@
         <div class="video-container mb-5">
           <video id="output-video" controls class="w-full rounded-xl bg-black"></video>
         </div>
-        <div class="flex justify-between items-center">
-          <span class="text-sm text-white/30 font-medium" id="video-info"></span>
+        <div class="flex flex-wrap justify-between items-center gap-3">
+          <span class="text-sm text-white/40 font-medium" id="video-info"></span>
           <a id="download-btn" href="#" download
-            class="btn-primary bg-gradient-to-r from-brand-500 to-brand-600 text-white px-5 py-2 rounded-xl font-medium text-sm inline-flex items-center gap-2 tracking-wide">
+            class="btn-primary bg-gradient-to-r from-brand-500 to-brand-600 text-white px-5 py-2 rounded-xl font-medium text-sm inline-flex items-center gap-2 tracking-wide whitespace-nowrap shrink-0">
             <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"/></svg>
             Download MP4
           </a>
@@ -748,33 +753,59 @@
     </div>
   </footer>
 
+  <script src="jobs.js"></script>
   <script>
-    const API_BASE = '/api';
-    let currentJobId = null;
     let elapsedInterval = null;
     let productionStartTime = null;
-    let activeStage = null;
-    let numShotsUsed = 3;
+    let stopActiveWatcher = null;
+    let activeRunToken = 0;
 
-    // Stage ordering for marking previous stages as completed
-    const stageOrder = ['director', 'script', 'visual', 'voice', 'music', 'editor'];
-    const stageMap = {
-      director: 'stage-director',
-      script: 'stage-script',
-      visual: 'stage-visual',
-      voice: 'stage-voice',
-      music: 'stage-music',
-      editor: 'stage-editor',
-    };
+    function estimateCostUSD(shots, includeMusic = true) {
+      const count = Number(shots) || 3;
+      const total = 0.01 + count * 0.15 + count * 0.003 + (includeMusic ? 0.05 : 0);
+      return `~$${total.toFixed(2)}`;
+    }
 
-    function setTemplate(text) {
-      document.getElementById('prompt-input').value = text;
+    function updatePromptMeta() {
+      const input = document.getElementById('prompt-input');
+      const countEl = document.getElementById('prompt-count');
+      const errorEl = document.getElementById('prompt-error');
+      if (!input) return;
+      if (countEl) {
+        countEl.textContent = `${input.value.length} / 1000 · Ctrl/Cmd+Enter`;
+      }
+      if (errorEl && input.value.trim()) {
+        errorEl.classList.add('hidden');
+        errorEl.textContent = '';
+      }
+    }
+
+    function showPromptError(message) {
+      const errorEl = document.getElementById('prompt-error');
+      const input = document.getElementById('prompt-input');
+      if (errorEl) {
+        errorEl.textContent = message;
+        errorEl.classList.remove('hidden');
+      }
+      if (input && typeof input.focus === 'function') input.focus();
     }
 
     function setPreset(text, durationVal, music) {
       document.getElementById('prompt-input').value = text;
       document.getElementById('duration-select').value = durationVal;
       document.getElementById('music-toggle').checked = music;
+      updatePromptMeta();
+    }
+
+    function loadShowcase(text, durationVal, music) {
+      setPreset(text, durationVal, music);
+      const input = document.getElementById('prompt-input');
+      if (input) {
+        if (typeof input.scrollIntoView === 'function') {
+          input.scrollIntoView({behavior: 'smooth', block: 'center'});
+        }
+        if (typeof input.focus === 'function') input.focus();
+      }
     }
 
     function setFormDisabled(disabled) {
@@ -782,19 +813,18 @@
       document.getElementById('duration-select').disabled = disabled;
       document.getElementById('music-toggle').disabled = disabled;
       document.querySelectorAll('.template-chip').forEach(c => {
+        c.disabled = disabled;
         c.style.pointerEvents = disabled ? 'none' : '';
         c.style.opacity = disabled ? '0.4' : '';
       });
     }
 
     function startElapsedTimer() {
+      stopElapsedTimer();
       productionStartTime = Date.now();
       const el = document.getElementById('elapsed-time');
       elapsedInterval = setInterval(() => {
-        const s = Math.floor((Date.now() - productionStartTime) / 1000);
-        const m = Math.floor(s / 60);
-        const sec = s % 60;
-        el.textContent = `${String(m).padStart(2,'0')}:${String(sec).padStart(2,'0')}`;
+        el.textContent = getElapsedFormatted();
       }, 1000);
     }
 
@@ -813,31 +843,65 @@
       return `${String(m).padStart(2,'0')}:${String(sec).padStart(2,'0')}`;
     }
 
+    function cancelWatcher() {
+      if (typeof stopActiveWatcher === 'function') {
+        stopActiveWatcher();
+        stopActiveWatcher = null;
+      }
+    }
+
     async function startProduction() {
-      const prompt = document.getElementById('prompt-input').value.trim();
-      if (!prompt) return;
+      const promptInput = document.getElementById('prompt-input');
+      const createBtn = document.getElementById('create-btn');
+      const prompt = promptInput.value.trim();
+      if (createBtn.disabled) return;
+      if (!prompt) {
+        showPromptError('Please describe the video you want to create.');
+        return;
+      }
 
       const durationVal = document.getElementById('duration-select').value;
       const [duration, shots] = durationVal.split('-').map(Number);
-      numShotsUsed = shots;
       const includeMusic = document.getElementById('music-toggle').checked;
 
+      cancelWatcher();
+      const runToken = ++activeRunToken;
+
       // Show pipeline, hide output and error
-      document.getElementById('pipeline-section').classList.remove('hidden');
+      const pipelineSection = document.getElementById('pipeline-section');
+      pipelineSection.classList.remove('hidden');
       document.getElementById('output-section').classList.add('hidden');
       document.getElementById('error-banner').classList.add('hidden');
       document.getElementById('script-preview').classList.add('hidden');
-      document.getElementById('event-log').innerHTML = '';
-      document.getElementById('create-btn').disabled = true;
-      document.getElementById('create-btn').textContent = 'Producing...';
+      const previewContent = document.getElementById('script-preview-content');
+      if (previewContent) {
+        previewContent.classList.add('hidden');
+        previewContent.replaceChildren();
+      }
+      const previewArrow = document.getElementById('script-preview-arrow');
+      if (previewArrow) previewArrow.style.transform = '';
+      const previewToggle = document.getElementById('script-preview-toggle');
+      if (previewToggle) previewToggle.setAttribute('aria-expanded', 'false');
+
+      const outputVideo = document.getElementById('output-video');
+      if (outputVideo && typeof outputVideo.pause === 'function') {
+        outputVideo.pause();
+        outputVideo.removeAttribute('src');
+        if (typeof outputVideo.load === 'function') outputVideo.load();
+      }
+
+      document.getElementById('event-log').replaceChildren();
+      createBtn.disabled = true;
+      createBtn.classList.add('producing');
       setFormDisabled(true);
-      activeStage = null;
 
       // Reset agent cards
       document.querySelectorAll('.agent-card').forEach(c => {
         c.classList.add('opacity-30');
         c.classList.remove('glow', 'completed', 'failed', 'skipped');
-        c.querySelector('.stage-status').classList.add('hidden');
+        const status = c.querySelector('.stage-status');
+        status.textContent = 'Working...';
+        status.classList.add('hidden');
       });
 
       // Reset progress
@@ -846,167 +910,101 @@
       document.getElementById('progress-label').textContent = 'Starting production...';
       document.getElementById('elapsed-time').textContent = '00:00';
 
+      if (typeof pipelineSection.scrollIntoView === 'function') {
+        pipelineSection.scrollIntoView({behavior: 'smooth', block: 'start'});
+      }
+
       startElapsedTimer();
 
       try {
-        const resp = await fetch(`${API_BASE}/create`, {
-          method: 'POST',
-          headers: {'Content-Type': 'application/json'},
-          body: JSON.stringify({ prompt, duration, num_shots: shots, include_music: includeMusic }),
-        });
-        if (!resp.ok) {
-          const err = await resp.json().catch(() => ({ detail: resp.statusText }));
-          const msg = err.detail ? (Array.isArray(err.detail) ? err.detail.map(e => e.msg).join('; ') : err.detail) : 'Request failed';
-          throw new Error(msg);
-        }
-        const data = await resp.json();
-        currentJobId = data.job_id;
-        pollEvents(data.job_id);
+        const jobId = await createJob({prompt, duration, num_shots: shots, include_music: includeMusic});
+        if (runToken !== activeRunToken) return;
+        pollEvents(jobId, shots, includeMusic, duration);
       } catch (err) {
+        if (runToken !== activeRunToken) return;
         addLog('error', `Failed to start: ${err.message}`);
         showError(`Failed to start production: ${err.message}`);
         finishProduction();
       }
     }
 
-    function pollEvents(jobId) {
-      const eventSource = new EventSource(`${API_BASE}/stream/${jobId}`);
-
-      eventSource.onmessage = (event) => {
-        const data = JSON.parse(event.data);
-        handleEvent(data);
-
-        if (data.stage === 'done') {
-          eventSource.close();
-          if (data.data.status === 'completed') {
-            showOutput(jobId);
-          } else {
-            showError(data.message);
-          }
+    function pollEvents(jobId, shots, includeMusic = true, duration = 30) {
+      cancelWatcher();
+      let progress = 0;
+      stopActiveWatcher = watchJob(jobId, (event) => {
+        // Parallel workers report their own progress ranges and can finish out of order.
+        progress = Math.max(progress, event.progress);
+        handleEvent(event, progress);
+        if (event.stage === 'done') {
+          stopActiveWatcher = null;
+          if (event.data.status === 'completed') showOutput(jobId, shots, includeMusic, duration);
+          else showError(event.message);
           finishProduction();
         }
-      };
-
-      eventSource.onerror = () => {
-        eventSource.close();
-        setTimeout(() => pollStatus(jobId), 2000);
-      };
+      });
     }
 
-    async function pollStatus(jobId) {
-      try {
-        const resp = await fetch(`${API_BASE}/status/${jobId}`);
-        const data = await resp.json();
+    function handleEvent({stage, message, data = {}, timestamp}, progress) {
+      const percentage = `${Math.round(progress * 100)}%`;
+      document.getElementById('progress-bar').style.width = percentage;
+      document.getElementById('progress-pct').textContent = percentage;
+      document.getElementById('progress-label').textContent = message;
 
-        if (data.status === 'completed') {
-          showOutput(jobId);
-          finishProduction();
-        } else if (data.status === 'failed') {
-          showError(`Failed: ${data.error}`);
-          finishProduction();
-        } else {
-          setTimeout(() => pollStatus(jobId), 2000);
+      const card = document.getElementById(`stage-${stage}`);
+      // The editor starts after all media workers join. A peer's event is not a completion signal.
+      if (stage === 'editor' || stage === 'complete' || stage === 'done') {
+        for (const active of document.querySelectorAll('.agent-card.glow')) {
+          if (active === card) continue;
+          active.classList.remove('glow');
+          if (data.status !== 'failed') active.classList.add('completed');
         }
-      } catch { setTimeout(() => pollStatus(jobId), 3000); }
+      }
+      if (card) {
+        let state = 'glow';
+        if (data.skipped) state = 'skipped';
+        else if (data.level === 'error') state = 'failed';
+        else if ((stage === 'director' && 'title' in data) || data.script_preview) state = 'completed';
+        card.classList.remove('opacity-30', 'glow', 'completed', 'failed', 'skipped');
+        card.classList.add(state);
+        const status = card.querySelector('.stage-status');
+        status.textContent = data.skipped ? 'Skipped' : message;
+        status.classList.remove('hidden');
+      }
+      if (stage === 'script' && data.script_preview) showScriptPreview(data.script_preview);
+      addLog(stage, message, card, timestamp);
     }
 
-    function markStageCompleted(stageName) {
-      const cardId = stageMap[stageName];
-      if (!cardId) return;
-      const card = document.getElementById(cardId);
-      card.classList.remove('glow', 'opacity-30');
-      card.classList.add('completed');
-    }
-
-    function markStageSkipped(stageName) {
-      const cardId = stageMap[stageName];
-      if (!cardId) return;
-      const card = document.getElementById(cardId);
-      card.classList.remove('glow', 'opacity-30');
-      card.classList.add('skipped');
-      const status = card.querySelector('.stage-status');
-      status.textContent = 'Skipped';
-      status.classList.remove('hidden');
-      status.className = 'stage-status text-[11px] mt-2 text-amber-400 font-medium';
-    }
-
-    function handleEvent(data) {
-      // Update progress
-      const pct = Math.round(data.progress * 100);
-      document.getElementById('progress-bar').style.width = `${pct}%`;
-      document.getElementById('progress-pct').textContent = `${pct}%`;
-      document.getElementById('progress-label').textContent = data.message;
-
-      // Stage transition: when a new stage starts, mark previous as completed
-      const newStage = data.stage;
-      if (newStage && stageMap[newStage] && newStage !== activeStage) {
-        // Mark previous active stage as completed (unless it was skipped)
-        if (activeStage && stageMap[activeStage]) {
-          const prevCard = document.getElementById(stageMap[activeStage]);
-          if (!prevCard.classList.contains('skipped')) {
-            markStageCompleted(activeStage);
-          }
-        }
-        activeStage = newStage;
-      }
-
-      // Handle skipped stages (music)
-      if (data.data && data.data.skipped) {
-        markStageSkipped(data.stage);
-        addLog(data.stage, data.message);
-        return;
-      }
-
-      // Highlight active agent
-      const cardId = stageMap[data.stage];
-      if (cardId) {
-        const card = document.getElementById(cardId);
-        if (!card.classList.contains('completed') && !card.classList.contains('skipped')) {
-          card.classList.remove('opacity-30');
-          card.classList.add('glow');
-          const status = card.querySelector('.stage-status');
-          status.textContent = data.message;
-          status.classList.remove('hidden');
-        }
-      }
-
-      // Script preview
-      if (data.stage === 'script' && data.data && data.data.script_preview) {
-        showScriptPreview(data.data.script_preview);
-      }
-
-      // Mark complete stage
-      if (data.stage === 'complete') {
-        // Mark last active stage as completed
-        if (activeStage && stageMap[activeStage]) {
-          markStageCompleted(activeStage);
-        }
-      }
-
-      addLog(data.stage, data.message);
+    function textElement(tag, className, text) {
+      const element = document.createElement(tag);
+      element.className = className;
+      element.textContent = text;
+      return element;
     }
 
     function showScriptPreview(shots) {
-      const container = document.getElementById('script-preview');
+      document.getElementById('script-preview').classList.remove('hidden');
       const content = document.getElementById('script-preview-content');
-      container.classList.remove('hidden');
-
-      content.innerHTML = shots.map(s =>
-        `<div class="flex gap-3 items-start p-2 rounded-lg bg-white/[0.02]">
-          <span class="text-brand-400 font-bold text-xs shrink-0 mt-0.5">Shot ${s.shot}</span>
-          <div>
-            <div class="text-xs text-white/60">${s.subtitle}</div>
-            <div class="text-[11px] text-white/30 mt-0.5">${s.narration}...</div>
-          </div>
-        </div>`
-      ).join('');
+      content.replaceChildren();
+      for (const shot of shots) {
+        const row = document.createElement('div');
+        row.className = 'flex gap-3 items-start p-2 rounded-lg bg-white/[0.02]';
+        const copy = document.createElement('div');
+        copy.append(
+          textElement('div', 'text-xs text-white/60', shot.subtitle),
+          textElement('div', 'text-[11px] text-white/30 mt-0.5', `${shot.narration}...`),
+        );
+        row.append(textElement('span', 'text-brand-400 font-bold text-xs shrink-0 mt-0.5', `Shot ${shot.shot}`), copy);
+        content.append(row);
+      }
     }
 
     function toggleScriptPreview() {
       const content = document.getElementById('script-preview-content');
       const arrow = document.getElementById('script-preview-arrow');
-      content.classList.toggle('hidden');
-      arrow.style.transform = content.classList.contains('hidden') ? '' : 'rotate(90deg)';
+      const toggle = document.getElementById('script-preview-toggle');
+      const isHidden = content.classList.toggle('hidden');
+      arrow.style.transform = isHidden ? '' : 'rotate(90deg)';
+      if (toggle) toggle.setAttribute('aria-expanded', String(!isHidden));
     }
 
     function showError(message) {
@@ -1020,31 +1018,30 @@
       startProduction();
     }
 
-    function addLog(stage, message) {
-      const log = document.getElementById('event-log');
-      const stageColors = {
-        director: 'text-purple-400',
-        script: 'text-blue-400',
-        visual: 'text-green-400',
-        voice: 'text-yellow-400',
-        music: 'text-pink-400',
-        editor: 'text-orange-400',
-        complete: 'text-emerald-400',
-        error: 'text-red-400',
-        done: 'text-white/60',
-      };
-      const color = stageColors[stage] || 'text-white/40';
-      const time = new Date().toLocaleTimeString();
+    function formatLogTime(timestamp) {
+      const date = typeof timestamp === 'number' && Number.isFinite(timestamp)
+        ? new Date(timestamp * 1000)
+        : new Date();
+      return date.toLocaleTimeString();
+    }
 
-      log.innerHTML += `<div class="slide-in log-entry flex gap-3">
-        <span class="text-white/15 shrink-0 text-xs tabular-nums">${time}</span>
-        <span class="${color} font-medium shrink-0 w-16 text-xs">${stage}</span>
-        <span class="text-white/50 text-xs">${message}</span>
-      </div>`;
+    function addLog(stage, message, card, timestamp) {
+      const log = document.getElementById('event-log');
+      const tone = {complete: 'text-emerald-400', error: 'text-red-400', done: 'text-white/60'};
+      const label = textElement('span', `font-medium shrink-0 w-16 text-xs ${tone[stage] || 'text-white/40'}`, stage);
+      if (card) label.style.color = getComputedStyle(card.querySelector('.agent-icon')).color;
+      const row = document.createElement('div');
+      row.className = 'slide-in log-entry flex gap-3';
+      row.append(
+        textElement('span', 'text-white/25 shrink-0 text-xs tabular-nums', formatLogTime(timestamp)),
+        label,
+        textElement('span', 'text-white/60 text-xs break-words', message),
+      );
+      log.append(row);
       log.scrollTop = log.scrollHeight;
     }
 
-    function showOutput(jobId) {
+    function showOutput(jobId, shots, includeMusic = true, duration = 30) {
       const section = document.getElementById('output-section');
       section.classList.remove('hidden');
 
@@ -1052,13 +1049,18 @@
       video.src = `${API_BASE}/download/${jobId}`;
 
       const downloadBtn = document.getElementById('download-btn');
-      downloadBtn.href = `${API_BASE}/download/${jobId}`;
+      downloadBtn.href = video.src;
+
+      const info = document.getElementById('video-info');
+      if (info) {
+        const count = Number(shots) || 3;
+        info.textContent = `${duration}s target · ${count} ${count === 1 ? 'shot' : 'shots'} · ${includeMusic ? 'With BGM' : 'No BGM'}`;
+      }
 
       // Production summary
       document.getElementById('summary-time').textContent = getElapsedFormatted();
-      document.getElementById('summary-shots').textContent = numShotsUsed;
-      const costCNY = (0.1 + numShotsUsed * 3 + 0.2 + 1).toFixed(0);
-      document.getElementById('summary-cost').textContent = `~${costCNY} CNY`;
+      document.getElementById('summary-shots').textContent = shots;
+      document.getElementById('summary-cost').textContent = estimateCostUSD(shots, includeMusic);
     }
 
     function finishProduction() {
@@ -1070,21 +1072,35 @@
     function resetButton() {
       const btn = document.getElementById('create-btn');
       btn.disabled = false;
-      btn.innerHTML = `<svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M14.828 14.828a4 4 0 01-5.656 0M9 10h.01M15 10h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/>
-      </svg> Start Production`;
+      btn.classList.remove('producing');
     }
 
-    function playGalleryVideo(el) {
-      const video = el.querySelector('video');
-      const playBtn = el.querySelector('.gallery-play-btn');
-      if (video.paused) {
-        video.play();
-        playBtn.style.opacity = '0';
-      } else {
-        video.pause();
-        playBtn.style.opacity = '1';
-      }
+    async function refreshHealthStatus() {
+      const indicator = document.getElementById('health-indicator');
+      const dot = document.getElementById('health-dot');
+      const text = document.getElementById('health-text');
+      if (!indicator || !dot || !text || typeof checkHealth !== 'function') return;
+      const online = await checkHealth();
+      indicator.className = `flex items-center gap-1.5 text-xs ${online ? 'text-emerald-400/80' : 'text-red-400/80'}`;
+      dot.className = `w-1.5 h-1.5 rounded-full ${online ? 'bg-emerald-400 pulse-dot' : 'bg-red-400'}`;
+      text.textContent = online ? 'System Online' : 'Server Offline';
+    }
+
+    if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+      document.addEventListener('DOMContentLoaded', () => {
+        const input = document.getElementById('prompt-input');
+        if (input) {
+          input.addEventListener('input', updatePromptMeta);
+          input.addEventListener('keydown', (e) => {
+            if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+              e.preventDefault();
+              startProduction();
+            }
+          });
+          updatePromptMeta();
+        }
+        refreshHealthStatus();
+      });
     }
   </script>
 </body>

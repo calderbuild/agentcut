@@ -1,15 +1,18 @@
 """Music Agent: generates background music via MiniMax Music API."""
 import os
-import json
-from backend.config import MINIMAX_BASE_URL, OUTPUT_DIR, api_session
+from backend.artifacts import prepare_output
+from backend.minimax import write_audio
+from backend.production import ProgressCallback
 
 
-def run(style: str, mood: str, total_duration: int, on_progress=None, output_dir: str = None) -> str:
+def run(
+    style: str, mood: str, total_duration: int,
+    on_progress: ProgressCallback | None = None, output_dir: str | None = None,
+) -> str:
     """Generate background music matching the video mood. Returns local file path."""
     if on_progress:
         on_progress("Generating background music...", 0, 1)
 
-    url = f"{MINIMAX_BASE_URL}/music_generation"
     payload = {
         "model": "music-2.0",
         "prompt": (
@@ -26,21 +29,8 @@ def run(style: str, mood: str, total_duration: int, on_progress=None, output_dir
         },
     }
 
-    resp = api_session.post(url, json=payload)
-    resp.raise_for_status()
-    data = resp.json()
-
-    base_resp = data.get("base_resp", {})
-    if base_resp.get("status_code", 0) != 0:
-        raise RuntimeError(f"MiniMax Music error: {base_resp.get('status_msg', 'unknown')} (code {base_resp.get('status_code')})")
-
-    if "data" not in data or "audio" not in data["data"]:
-        raise RuntimeError(f"Music generation failed: {json.dumps(data)[:500]}")
-
-    audio_bytes = bytes.fromhex(data["data"]["audio"])
-    out_path = os.path.join(output_dir or OUTPUT_DIR, "bgm.mp3")
-    with open(out_path, "wb") as f:
-        f.write(audio_bytes)
+    out_path = os.path.join(prepare_output(output_dir), "bgm.mp3")
+    write_audio("music_generation", payload, out_path, operation="Music")
 
     if on_progress:
         on_progress("Background music ready", 1, 1)

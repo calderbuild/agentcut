@@ -1,6 +1,7 @@
 """Script Agent: refines the Director's outline into production-ready prompts."""
 import json
-from backend.config import MINIMAX_BASE_URL, api_session
+from backend.minimax import chat_json
+from backend.production import Outline, ProductionScript, ShotList
 
 
 SYSTEM_PROMPT = """You are the Scriptwriter of an AI film production team. You take the Director's shot outline and refine each shot into production-ready specifications.
@@ -36,30 +37,11 @@ def _strip_markdown_fences(text: str) -> str:
     return text
 
 
-def _call_llm(messages: list, max_tokens: int = 3000) -> str:
-    """Call MiniMax LLM and return the content string."""
-    url = f"{MINIMAX_BASE_URL}/text/chatcompletion_v2"
-    payload = {
-        "model": "MiniMax-M1",
-        "messages": messages,
-        "temperature": 0.7,
-        "max_tokens": max_tokens,
-    }
-    resp = api_session.post(url, json=payload)
-    resp.raise_for_status()
-    data = resp.json()
-
-    base_resp = data.get("base_resp", {})
-    if base_resp.get("status_code", 0) != 0:
-        raise RuntimeError(f"MiniMax API error: {base_resp.get('status_msg', 'unknown')} (code {base_resp.get('status_code')})")
-
-    content = data.get("choices", [{}])[0].get("message", {}).get("content", "")
-    if not content:
-        raise RuntimeError("MiniMax API returned empty response")
-    return content
+def _call_llm(messages: list, max_tokens: int = 3000) -> ShotList:
+    return chat_json(messages, max_tokens, _strip_markdown_fences)
 
 
-def run(outline: dict) -> dict:
+def run(outline: Outline) -> ProductionScript:
     """Refine Director's outline into production-ready shot specifications."""
     user_message = (
         f"Video title: {outline['title']}\n"
@@ -74,18 +56,11 @@ def run(outline: dict) -> dict:
         {"role": "user", "content": user_message},
     ]
 
-    content = _call_llm(messages)
-    try:
-        result = json.loads(_strip_markdown_fences(content))
-    except json.JSONDecodeError:
-        # Retry once with explicit JSON instruction
-        messages.append({"role": "assistant", "content": content})
-        messages.append({"role": "user", "content": "Your response was not valid JSON. Please return ONLY valid JSON with no markdown or extra text."})
-        content = _call_llm(messages)
-        result = json.loads(_strip_markdown_fences(content))
+    result = _call_llm(messages)
 
-    # Carry over metadata from outline
-    result["title"] = outline["title"]
-    result["style"] = outline["style"]
-    result["total_duration"] = outline["total_duration"]
-    return result
+    return {
+        **result,
+        "title": outline["title"],
+        "style": outline["style"],
+        "total_duration": outline["total_duration"],
+    }
