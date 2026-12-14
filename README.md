@@ -175,9 +175,34 @@ The HTTP tests start a loopback server, exercise all six agents with a simulated
 
 Bug reports and pull requests are welcome through [GitHub Issues](https://github.com/calderbuild/agentcut/issues). For larger changes, open an issue first so we can agree on the approach.
 
-## Author
+## Author & Citation
 
-Built by [calderbuild](https://github.com/calderbuild), an independent developer. Contact: johnrobertdestiny@gmail.com
+Built by **Calder (Lin Luo)**, an AI Agent & Evaluation Engineer.
+
+- Website: [https://calderbuild.github.io/](https://calderbuild.github.io/)
+- GitHub: [@calderbuild](https://github.com/calderbuild)
+- X: [@CalderBuild](https://x.com/CalderBuild)
+- LinkedIn: [Lin Luo](https://www.linkedin.com/in/lin-luo-2bb268454/)
+- Email: johnrobertdestiny@gmail.com
+
+To cite AgentCut, use GitHub's "Cite this repository" widget (`CITATION.cff`) or:
+
+```bibtex
+@software{luo_agentcut_2026,
+  author = {Luo, Lin},
+  title  = {AgentCut: Six-Agent AI Video Production Pipeline},
+  year   = {2026},
+  url    = {https://github.com/calderbuild/agentcut}
+}
+```
+
+## Related Work by Calder
+
+- [MeetSpot](https://github.com/calderbuild/MeetSpot): Multi-person fair meeting point agent combining geometric center optimization with LLM constraint parsing.
+- [VibeDoc](https://github.com/calderbuild/VibeDoc): AI product manager and architecture agent turning a product idea into PRDs, system diagrams, and coding prompts.
+- [WeFinance](https://github.com/calderbuild/WeFinance): Vision LLM personal finance agent for bill extraction and budget tracking.
+- [MD_Audit](https://github.com/calderbuild/MD_Audit): Markdown SEO diagnostic agent pairing deterministic rules with LLM semantic review.
+- [QualityAgent (IEEE IRAI 2026)](https://calderbuild.github.io/about/#research) and [Empirical AI Evaluation Writing](https://calderbuild.github.io/blog/): Research and production failure analyses on multi-agent systems.
 
 ## License
 
