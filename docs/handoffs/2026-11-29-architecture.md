@@ -7,7 +7,7 @@
 第一步进入已验收的 worktree，核对分支和差异。原 checkout 的 `main` 仍在基线 `516324f`，含用户未提交的 `CLAUDE.md` 修改（其中仍在生效的接口与约定已合并进本分支的 `CLAUDE.md`）。后续若要合并进 `main`，需先确认是否保留或丢弃主目录旧改动。
 
 ```sh
-cd /Users/calder/agentcut-worktrees/architecture
+cd <LOCAL_PATH>/agentcut-worktrees/architecture
 git status --short --branch
 git log -1 --oneline
 git diff --stat 516324f..HEAD
